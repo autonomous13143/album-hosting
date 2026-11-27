@@ -1,0 +1,566 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
+import Image from 'next/image';
+import { useRouter, usePathname } from 'next/navigation';
+import {
+  UploadCloud,
+  FolderArchive,
+  Shuffle,
+  Film,
+  Search,
+  ShieldCheck,
+  ShieldAlert,
+  User,
+  X,
+  Sun,
+  Moon,
+  Eye,
+  Sparkles,
+  Palette,
+} from 'lucide-react';
+
+interface AuthUser {
+  id: string;
+  username: string;
+  email: string;
+  avatarUrl?: string | null;
+  role: 'anonymous' | 'user' | 'moderator' | 'admin';
+  isModHighlighted?: boolean;
+}
+
+export default function Navbar() {
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [siteActive, setSiteActive] = useState(1);
+  const [showBottomBar, setShowBottomBar] = useState(true);
+  const [theme, setTheme] = useState<'dark' | 'light' | 'midnight' | 'velvet'>('dark');
+  const [mounted, setMounted] = useState(false);
+  const [currentQueryType, setCurrentQueryType] = useState<string | null>(null);
+
+  const router = useRouter();
+  const pathname = usePathname();
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      setMounted(true);
+      setShowBottomBar(true);
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search);
+        setCurrentQueryType(params.get('type'));
+      }
+    });
+  }, [pathname]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      if (typeof document !== 'undefined') {
+        const cl = document.documentElement.classList;
+        if (cl.contains('light')) setTheme('light');
+        else if (cl.contains('midnight')) setTheme('midnight');
+        else if (cl.contains('velvet')) setTheme('velvet');
+        else setTheme('dark');
+      }
+    });
+  }, []);
+
+  const toggleTheme = () => {
+    if (typeof document === 'undefined') return;
+    const order: Array<'dark' | 'light' | 'midnight' | 'velvet'> = ['dark', 'light', 'midnight', 'velvet'];
+    const next = order[(order.indexOf(theme) + 1) % order.length];
+    document.documentElement.classList.remove('dark', 'light', 'midnight', 'velvet');
+    document.documentElement.classList.add(next);
+    localStorage.setItem('theme', next);
+    setTheme(next);
+  };
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (searchQuery.trim()) {
+      router.push(`/albums?q=${encodeURIComponent(searchQuery.trim())}`);
+      setSearchOpen(false);
+      setMobileSearchOpen(false);
+    }
+  };
+
+  const handleOpenRandom = async () => {
+    try {
+      const res = await fetch('/api/albums/random');
+      const data = await res.json();
+      if (res.ok && data.id) {
+        router.push(`/albums/${data.id}`);
+      }
+    } catch {
+      // ignore network error
+    }
+  };
+
+  useEffect(() => {
+    fetch('/api/auth/me')
+      .then((res) => res.json())
+      .then((data) => {
+        setCurrentUser(data.user);
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  }, [pathname]);
+
+  // Floating mobile taskbar auto-hide on scroll down, auto-show on scroll up
+  useEffect(() => {
+    let lastY = typeof window !== 'undefined' ? window.scrollY : 0;
+    const handleScroll = () => {
+      const currentY = window.scrollY;
+      if (currentY > lastY + 15 && currentY > 120) {
+        setShowBottomBar(false);
+      } else if (currentY < lastY - 5 || currentY <= 120) {
+        setShowBottomBar(true);
+      }
+      lastY = currentY;
+    };
+
+    const handleResize = () => {
+      setShowBottomBar(true);
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, []);
+
+  useEffect(() => {
+    let sid = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('site_presence_id') : null;
+    if (!sid) {
+      sid = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('site_presence_id', sid);
+    }
+    const isAlbumDetail = pathname?.startsWith('/albums/') && pathname.split('/').length === 3;
+    const syncPresence = () => {
+      const req = isAlbumDetail
+        ? fetch('/api/presence')
+        : fetch('/api/presence', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionId: sid, albumId: null }),
+          });
+      req
+        .then((r) => r.json())
+        .then((d) => {
+          if (typeof d.siteActive === 'number') setSiteActive(Math.max(1, d.siteActive));
+        })
+        .catch(() => {});
+    };
+    syncPresence();
+    const interval = setInterval(syncPresence, 25_000);
+    return () => clearInterval(interval);
+  }, [pathname]);
+
+  const isStaff = currentUser?.role === 'moderator' || currentUser?.role === 'admin';
+
+  if (pathname === '/reels') {
+    return null;
+  }
+
+  return (
+    <>
+      <header
+        className={`sticky top-0 z-40 backdrop-blur-2xl bg-[#0a0a0d]/70 border-b border-white/10 text-white transition-all duration-300 ease-out shadow-lg shadow-black/20 ${
+          showBottomBar ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0 pointer-events-none'
+        }`}
+      >
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-4">
+          {/* Left: Logo & Brand Name */}
+          <Link href="/albums" className="flex items-center gap-2.5 group shrink-0">
+            <div className="relative">
+              <Image
+                src="/logo.jpg"
+                alt="Album Hosting logo"
+                width={36}
+                height={36}
+                className="rounded-xl border border-zinc-700/80 object-cover"
+              />
+            </div>
+
+            <div className="flex flex-col">
+              <span className="font-black text-base sm:text-xl tracking-tight text-white group-hover:text-pink-300 transition-colors">
+                Album<span className="text-[#ec4899]">Hosting</span>
+              </span>
+            </div>
+          </Link>
+
+          {/* Desktop Navigation: Translucent Glass Pill Bar */}
+          <div className="hidden md:flex items-center gap-2.5">
+            <nav className="flex items-center gap-1 rounded-full bg-white/[0.04] backdrop-blur-xl border border-white/10 px-1.5 py-1 shadow-inner">
+              {/* 1. Upload */}
+              <Link
+                href="/upload"
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all duration-300 cursor-pointer ${
+                  pathname === '/upload'
+                    ? 'bg-white/15 text-white border border-white/20 shadow-sm'
+                    : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                }`}
+                title="Upload Media"
+              >
+                <UploadCloud className={`w-3.5 h-3.5 ${pathname === '/upload' ? 'text-[#ec4899]' : 'text-zinc-400'}`} />
+                <span>Upload</span>
+              </Link>
+
+              {/* 2. Albums */}
+              <Link
+                href="/albums"
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all duration-300 cursor-pointer ${
+                  (pathname === '/albums' || pathname === '/') && (!mounted || !currentQueryType)
+                    ? 'bg-white/15 text-white border border-white/20 shadow-sm'
+                    : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                }`}
+                title="All Albums"
+              >
+                <FolderArchive className={`w-3.5 h-3.5 ${(pathname === '/albums' || pathname === '/') && (!mounted || !currentQueryType) ? 'text-[#ec4899]' : 'text-zinc-400'}`} />
+                <span>Albums</span>
+              </Link>
+
+              {/* 3. Random */}
+              <button
+                type="button"
+                onClick={handleOpenRandom}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/10 transition-all duration-300 cursor-pointer"
+                title="Open Random Album"
+              >
+                <Shuffle className="w-3.5 h-3.5 text-zinc-400" />
+                <span>Random</span>
+              </button>
+
+              {/* 4. Reels */}
+              <Link
+                href="/reels"
+                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all duration-300 cursor-pointer ${
+                  pathname === '/reels'
+                    ? 'bg-white/15 text-white border border-white/20 shadow-sm'
+                    : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                }`}
+                title="Reels Video Feed"
+              >
+                <Film className={`w-3.5 h-3.5 ${pathname === '/reels' ? 'text-[#ec4899]' : 'text-zinc-400'}`} />
+                <span>Reels</span>
+              </Link>
+
+              {/* 5. Search Button or Form */}
+              {searchOpen ? (
+                <form onSubmit={handleSearchSubmit} className="relative flex items-center mx-1">
+                  <input
+                    type="text"
+                    autoFocus
+                    placeholder="Search albums, tags..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-32 lg:w-44 pl-8 pr-7 py-1 rounded-full bg-zinc-900 border border-pink-500/60 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:ring-1 focus:ring-pink-500 transition-all font-medium"
+                  />
+                  <Search className="w-3.5 h-3.5 text-pink-400 absolute left-2.5 pointer-events-none" />
+                  <button
+                    type="button"
+                    onClick={() => setSearchOpen(false)}
+                    className="absolute right-2 text-white/70 hover:text-white text-xs cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen(true)}
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-zinc-400 hover:text-white hover:bg-zinc-800/50 transition-all cursor-pointer"
+                  title="Search Album Hosting"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>Search</span>
+                </button>
+              )}
+            </nav>
+
+            {/* Right Circular Action Buttons */}
+            <div className="flex items-center gap-2">
+              {isStaff && (
+                <span
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#121216] border border-zinc-800 text-[11px] font-bold text-zinc-200"
+                  title="Active users on site (Staff only)"
+                >
+                  <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{siteActive}</span>
+                </span>
+              )}
+
+              {/* Mod (Staff only) */}
+              {isStaff && (
+                <Link
+                  href="/moderation"
+                  className={`w-9 h-9 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
+                    pathname.startsWith('/moderation')
+                      ? 'bg-pink-500/15 border-pink-500/60 text-pink-400'
+                      : 'bg-[#121216] border-zinc-800 text-zinc-400 hover:text-pink-400 hover:border-pink-500/40'
+                  }`}
+                  title="Moderation Portal"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                </Link>
+              )}
+
+              {/* Admin (Admin only) */}
+              {currentUser?.role === 'admin' && (
+                <Link
+                  href="/admin"
+                  className={`w-9 h-9 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
+                    pathname.startsWith('/admin')
+                      ? 'bg-[#ec4899] border-pink-500 text-white'
+                      : 'bg-[#121216] border-zinc-800 text-zinc-400 hover:text-pink-400 hover:border-pink-500/40'
+                  }`}
+                  title="Administrator Console"
+                >
+                  <ShieldAlert className="w-4 h-4" />
+                </Link>
+              )}
+
+              {/* 4-Theme Switcher */}
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="w-9 h-9 rounded-full bg-[#121216] border border-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white hover:border-pink-500/40 transition-colors cursor-pointer"
+                title={`Theme: ${theme} (click to switch)`}
+              >
+                {theme === 'dark' ? (
+                  <Sun className="w-4 h-4 text-amber-400" />
+                ) : theme === 'light' ? (
+                  <Sparkles className="w-4 h-4 text-sky-400" />
+                ) : theme === 'midnight' ? (
+                  <Palette className="w-4 h-4 text-pink-400" />
+                ) : (
+                  <Moon className="w-4 h-4 text-violet-400" />
+                )}
+              </button>
+
+              {/* Profile */}
+              <Link
+                href="/profile"
+                className="relative w-9 h-9 rounded-full cursor-pointer group"
+                title={loading ? 'Profile' : currentUser ? `@${currentUser.username}` : 'Profile'}
+              >
+                <div
+                  className={`w-full h-full rounded-full flex items-center justify-center border transition-all overflow-hidden ${
+                    pathname === '/profile'
+                      ? 'bg-pink-500/15 border-pink-500/60 text-white'
+                      : 'bg-[#121216] border-zinc-800 text-zinc-300 group-hover:text-white group-hover:border-pink-500/50'
+                  }`}
+                >
+                  {currentUser?.avatarUrl ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img src={currentUser.avatarUrl} alt={currentUser.username} className="w-full h-full object-cover" />
+                  ) : (
+                    <User className="w-4 h-4" />
+                  )}
+                </div>
+                {currentUser && (
+                  <span className="absolute -top-0.5 -right-0.5 z-10 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-[#0a0a0d]" />
+                )}
+              </Link>
+            </div>
+          </div>
+
+          {/* Mobile Top Right: Live (Staff only), Mod, Admin, Theme, Profile */}
+          <div className="flex md:hidden items-center gap-1 shrink-0">
+            {isStaff && (
+              <span
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#121216] border border-zinc-800 text-[10px] font-bold text-zinc-200"
+                title="Active users on site (Staff only)"
+              >
+                <Eye className="w-3 h-3 text-emerald-400" />
+                <span>{siteActive}</span>
+              </span>
+            )}
+            {isStaff && (
+              <Link
+                href="/moderation"
+                className={`w-8 h-8 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
+                  pathname.startsWith('/moderation')
+                    ? 'bg-pink-500/15 border-pink-500/60 text-pink-400'
+                    : 'bg-[#121216] border-zinc-800 text-zinc-400 hover:text-pink-400 hover:border-pink-500/40'
+                }`}
+                title="Moderation Portal"
+              >
+                <ShieldCheck className="w-4 h-4" />
+              </Link>
+            )}
+
+            {currentUser?.role === 'admin' && (
+              <Link
+                href="/admin"
+                className={`w-8 h-8 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
+                  pathname.startsWith('/admin')
+                    ? 'bg-[#ec4899] border-pink-500 text-white'
+                    : 'bg-[#121216] border-zinc-800 text-zinc-400 hover:text-pink-400 hover:border-pink-500/40'
+                }`}
+                title="Administrator Console"
+              >
+                <ShieldAlert className="w-4 h-4" />
+              </Link>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="w-8 h-8 rounded-full bg-[#121216] border border-zinc-800 flex items-center justify-center text-white cursor-pointer"
+              title={`Theme: ${theme} (click to switch)`}
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : theme === 'light' ? (
+                <Sparkles className="w-4 h-4 text-sky-400" />
+              ) : theme === 'midnight' ? (
+                <Palette className="w-4 h-4 text-pink-400" />
+              ) : (
+                <Moon className="w-4 h-4 text-violet-400" />
+              )}
+            </button>
+
+            <Link
+              href="/profile"
+              className="relative w-8 h-8 rounded-full cursor-pointer group"
+              title={loading ? 'Profile' : currentUser ? `@${currentUser.username}` : 'Profile'}
+            >
+              <div
+                className={`w-full h-full rounded-full flex items-center justify-center border transition-all overflow-hidden ${
+                  pathname === '/profile'
+                    ? 'bg-pink-500/15 border-pink-500/60 text-white'
+                    : 'bg-[#121216] border-zinc-800 text-zinc-300 group-hover:text-white group-hover:border-pink-500/50'
+                }`}
+              >
+                {currentUser?.avatarUrl ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img src={currentUser.avatarUrl} alt={currentUser.username} className="w-full h-full object-cover" />
+                ) : (
+                  <User className="w-4 h-4" />
+                )}
+              </div>
+              {currentUser && (
+                <span className="absolute -top-0.5 -right-0.5 z-10 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-[#0a0a0d]" />
+              )}
+            </Link>
+          </div>
+        </div>
+
+        {/* Mobile Dropdown Search Input */}
+        {mobileSearchOpen && (
+          <div className="md:hidden px-4 pb-3 pt-1 border-t border-zinc-800/80 bg-[#0a0a0d]/95 animate-fade-in">
+            <form onSubmit={handleSearchSubmit} className="relative flex items-center">
+              <input
+                type="text"
+                autoFocus
+                placeholder="Search albums, tags..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-9 pr-8 py-2 rounded-xl bg-[#121216] border border-pink-500/50 text-xs text-white placeholder:text-zinc-500 outline-none focus:ring-1 focus:ring-pink-500 font-medium"
+              />
+              <Search className="w-4 h-4 text-pink-400 absolute left-3 pointer-events-none" />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-3 text-white/60 hover:text-white text-xs cursor-pointer"
+                >
+                  ✕
+                </button>
+              )}
+            </form>
+          </div>
+        )}
+      </header>
+
+      {/* FLOATING MOBILE TASKBAR (Translucent Glass + Sliding Active/Hover + Auto-hide) */}
+      <div
+        className={`md:hidden fixed bottom-3 left-3 right-3 z-50 transition-all duration-300 ease-out transform ${
+          showBottomBar ? 'translate-y-0 opacity-100 pointer-events-auto' : 'translate-y-24 opacity-0 pointer-events-none'
+        }`}
+      >
+        <nav
+          aria-label="Mobile Navigation"
+          className="bg-[#101015]/80 backdrop-blur-2xl border border-white/15 rounded-2xl px-1.5 py-1 grid grid-cols-5 items-center gap-1 shadow-2xl shadow-black/60 ring-1 ring-white/10"
+        >
+          {/* 1. Albums */}
+          <Link
+            href="/albums"
+            className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-all duration-200 active:scale-95 font-bold ${
+              (pathname === '/albums' || pathname === '/') && (!mounted || !currentQueryType)
+                ? 'text-pink-400 bg-pink-500/15 border border-pink-500/30 shadow-sm'
+                : 'text-zinc-300 hover:text-pink-300 hover:bg-pink-500/15'
+            }`}
+          >
+            <FolderArchive className="w-[15px] h-[15px]" />
+            <span className="text-[10px] leading-none font-bold">Albums</span>
+          </Link>
+
+          {/* 2. Random */}
+          <button
+            type="button"
+            onClick={handleOpenRandom}
+            className="flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-all duration-200 active:scale-95 text-zinc-300 hover:text-pink-300 hover:bg-pink-500/15 font-bold cursor-pointer"
+          >
+            <Shuffle className="w-[15px] h-[15px]" />
+            <span className="text-[10px] leading-none font-bold">Random</span>
+          </button>
+
+          {/* 3. Centered Upload */}
+          <Link
+            href="/upload"
+            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 mx-0.5 rounded-xl font-extrabold border transition-all duration-200 active:scale-95 shadow-md ${
+              pathname === '/upload'
+                ? 'bg-pink-500 text-white border-pink-300/60 shadow-pink-950/60 scale-[1.03]'
+                : 'bg-[#ec4899]/90 hover:bg-pink-400 text-white border-pink-400/40 shadow-pink-950/50'
+            }`}
+          >
+            <UploadCloud className="w-[15px] h-[15px]" />
+            <span className="text-[10px] leading-none font-extrabold">Upload</span>
+          </Link>
+
+          {/* 4. Reels */}
+          <Link
+            href="/reels"
+            className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-all duration-200 active:scale-95 font-bold ${
+              pathname === '/reels'
+                ? 'text-pink-400 bg-pink-500/15 border border-pink-500/30 shadow-sm'
+                : 'text-zinc-300 hover:text-pink-300 hover:bg-pink-500/15'
+            }`}
+          >
+            <Film className="w-[15px] h-[15px]" />
+            <span className="text-[10px] leading-none font-bold">Reels</span>
+          </Link>
+
+          {/* 5. Search */}
+          <button
+            type="button"
+            onClick={() => {
+              setMobileSearchOpen((prev) => {
+                const next = !prev;
+                if (next && typeof window !== 'undefined') {
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }
+                return next;
+              });
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-all duration-200 active:scale-95 font-bold cursor-pointer ${
+              mobileSearchOpen
+                ? 'text-pink-400 bg-pink-500/15 border border-pink-500/30 shadow-sm'
+                : 'text-zinc-300 hover:text-pink-300 hover:bg-pink-500/15'
+            }`}
+          >
+            {mobileSearchOpen ? <X className="w-[15px] h-[15px]" /> : <Search className="w-[15px] h-[15px]" />}
+            <span className="text-[10px] leading-none font-bold">Search</span>
+          </button>
+        </nav>
+      </div>
+    </>
+  );
+}

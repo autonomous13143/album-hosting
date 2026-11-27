@@ -1,0 +1,378 @@
+@import "tailwindcss";
+
+:root {
+  --background: #0a0a0d;
+  --foreground: #f4f4f5;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+  overflow-x: hidden;
+}
+
+/* Keep secondary text readable and keyboard focus obvious across dark surfaces. */
+html:not(.light) [class~="text-zinc-500"] { color: #c4c4cc; }
+html:not(.light) [class~="text-zinc-600"] { color: #a1a1aa; }
+html:not(.light) :where(a, button, input, select, textarea):focus-visible {
+  outline: 2px solid #f472b6;
+  outline-offset: 2px;
+}
+html:not(.light) :where(a, button):hover { filter: brightness(1.08); }
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0a0a0d;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #27272a;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #ec4899;
+}
+
+/* ========================================================================= */
+/* Comprehensive Crisp Light Mode Styling                                    */
+/* ========================================================================= */
+html.light {
+  --background: #f8fafc;
+  --foreground: #09090b;
+  color-scheme: light;
+}
+
+html.light body {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+/* All dark background surfaces turned pure white in light mode */
+html.light [class*="bg-[#08090d]"],
+html.light [class*="bg-[#0a0a0d]"],
+html.light [class*="bg-[#0c0d14]"],
+html.light [class*="bg-[#0d0d11]"],
+html.light [class*="bg-[#0d0f17]"],
+html.light [class*="bg-[#0f1118]"],
+html.light [class*="bg-[#101015]"],
+html.light [class*="bg-[#101016]"],
+html.light [class*="bg-[#121216]"],
+html.light [class*="bg-[#07080c]"],
+html.light [class*="bg-zinc-950"] {
+  background-color: #ffffff !important;
+  border-color: #e2e8f0 !important;
+}
+
+html.light [class*="bg-[#18181d]"] {
+  background-color: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+html.light nav[aria-label="Mobile Navigation"] {
+  background-color: rgba(255, 255, 255, 0.95) !important;
+  border-color: #cbd5e1 !important;
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.14) !important;
+}
+
+html.light footer {
+  background-color: #f8fafc !important;
+  border-top-color: #e2e8f0 !important;
+}
+
+/* Secondary panel surfaces turned light slate */
+html.light [class*="bg-zinc-900"] {
+  background-color: #f1f5f9 !important;
+  border-color: #e2e8f0 !important;
+}
+
+html.light [class*="bg-zinc-850"],
+html.light [class*="bg-zinc-800"] {
+  background-color: #e2e8f0 !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+/* ========================================================================= */
+/* Theme 3: Midnight Ocean (Deep Slate Blue)                                 */
+/* ========================================================================= */
+html.midnight {
+  --background: #060d1a;
+  --foreground: #e2e8f0;
+  color-scheme: dark;
+}
+html.midnight body {
+  background-color: #060d1a !important;
+  color: #e2e8f0 !important;
+}
+html.midnight [class*="bg-[#08090d]"],
+html.midnight [class*="bg-[#0a0a0d]"],
+html.midnight header,
+html.midnight footer {
+  background-color: #060d1a !important;
+  border-color: #1e293b !important;
+}
+html.midnight [class*="bg-[#121216]"],
+html.midnight [class*="bg-zinc-950"],
+html.midnight [class*="bg-zinc-900"] {
+  background-color: #0d182b !important;
+  border-color: #1e3a5f !important;
+}
+
+/* ========================================================================= */
+/* Theme 4: Velvet Plum (Deep Berry Dark)                                    */
+/* ========================================================================= */
+html.velvet {
+  --background: #120714;
+  --foreground: #f5e8f7;
+  color-scheme: dark;
+}
+html.velvet body {
+  background-color: #120714 !important;
+  color: #f5e8f7 !important;
+}
+html.velvet [class*="bg-[#08090d]"],
+html.velvet [class*="bg-[#0a0a0d]"],
+html.velvet header,
+html.velvet footer {
+  background-color: #120714 !important;
+  border-color: #3b1d45 !important;
+}
+html.velvet [class*="bg-[#121216]"],
+html.velvet [class*="bg-zinc-950"],
+html.velvet [class*="bg-zinc-900"] {
+  background-color: #1d0f21 !important;
+  border-color: #4a2357 !important;
+}
+
+/* Borders */
+html.light [class*="border-zinc-"] {
+  border-color: #e2e8f0 !important;
+}
+
+/* Text typography */
+html.light .text-white {
+  color: #0f172a !important;
+}
+
+html.light .text-white\/90,
+html.light .text-white\/80 {
+  color: #1e293b !important;
+}
+
+html.light .text-white\/70,
+html.light .text-white\/60,
+html.light .text-white\/50 {
+  color: #475569 !important;
+}
+
+html.light .text-zinc-100,
+html.light .text-zinc-200 {
+  color: #1e293b !important;
+}
+
+html.light .text-zinc-300,
+html.light .text-zinc-400 {
+  color: #334155 !important;
+}
+
+html.light .text-zinc-500,
+html.light .text-zinc-600 {
+  color: #64748b !important;
+}
+
+/* OVERLAY EXEMPTION: Media thumbnails & dark gradient vignettes MUST retain pure white text & icons */
+html.light .aspect-\[3\/4\] .text-white,
+html.light .aspect-\[3\/4\] .text-white\/90,
+html.light .aspect-\[3\/4\] .text-white\/80,
+html.light .aspect-\[3\/4\] .text-white\/70,
+html.light .aspect-\[3\/4\] .text-zinc-100,
+html.light .aspect-\[3\/4\] .text-zinc-200,
+html.light .aspect-\[3\/4\] .text-zinc-300,
+html.light .aspect-\[3\/4\] .text-zinc-400,
+html.light .aspect-\[3\/4\] h3,
+html.light .aspect-\[3\/4\] span,
+html.light .aspect-\[3\/4\] button,
+html.light .aspect-\[3\/4\] button svg,
+html.light .album-card-overlay,
+html.light .album-card-overlay *,
+html.light .aspect-\[3\/4\] [class*="bg-black\/"] .text-white,
+html.light .aspect-\[3\/4\] [class*="bg-black\/"] span,
+html.light .aspect-\[3\/4\] [class*="bg-black\/"] svg,
+html.light [class*="bg-gradient-to-t"] h3,
+html.light [class*="bg-gradient-to-t"] span,
+html.light [class*="bg-gradient-to-t"] div {
+  color: #ffffff !important;
+}
+
+/* Ensure vibrant colored badges on overlays keep their accents */
+html.light .aspect-\[3\/4\] .text-violet-300,
+html.light .aspect-\[3\/4\] .text-violet-400,
+html.light .aspect-\[3\/4\] svg.text-violet-400,
+html.light [data-overlay="true"] .text-violet-400 {
+  color: #a78bfa !important;
+}
+html.light .aspect-\[3\/4\] .text-emerald-400,
+html.light .aspect-\[3\/4\] svg.text-emerald-400 {
+  color: #34d399 !important;
+}
+html.light .aspect-\[3\/4\] .text-pink-400,
+html.light .aspect-\[3\/4\] svg.text-pink-400 {
+  color: #f472b6 !important;
+}
+html.light .aspect-\[3\/4\] .text-sky-400,
+html.light .aspect-\[3\/4\] svg.text-sky-400 {
+  color: #38bdf8 !important;
+}
+
+
+/* Header & navigation */
+html.light header {
+  background-color: rgba(255, 255, 255, 0.95) !important;
+  border-bottom-color: #e2e8f0 !important;
+}
+
+/* Floating Mobile Taskbar in Light Mode */
+html.light .bg-\[\#0c0d14\] {
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.05) !important;
+}
+
+/* Inputs & Form Controls */
+html.light input,
+html.light select,
+html.light textarea {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
+html.light input::placeholder,
+html.light textarea::placeholder {
+  color: #64748b !important;
+}
+
+/* Native select menus do not inherit the light-mode text overrides reliably. */
+html.light select,
+html.light select option,
+html.light select optgroup {
+  color: #172033 !important;
+  background-color: #ffffff !important;
+}
+html.light select option:checked {
+  color: #ffffff !important;
+  background-color: #6d28d9 !important;
+}
+html.light [class*="hover:text-white"]:hover:not([class*="bg-violet-"]):not([class*="bg-pink-"]):not([class*="bg-red-"]) {
+  color: #1e293b !important;
+}
+html.light [class*="hover:bg-zinc-800"]:hover,
+html.light [class*="hover:bg-zinc-900"]:hover {
+  background-color: #e2e8f0 !important;
+}
+
+/* Alert Boxes & Contrast Overrides in Light Mode */
+html.light [class*="bg-amber-500/"] {
+  background-color: #fffbeb !important;
+  border-color: #fcd34d !important;
+}
+html.light [class*="text-amber-"] {
+  color: #92400e !important;
+}
+
+html.light [class*="bg-pink-500/"],
+html.light [class*="bg-pink-600/"],
+html.light [class*="bg-pink-950"] {
+  background-color: #fdf2f8 !important;
+  border-color: #fbcfe8 !important;
+}
+html.light [class*="text-pink-"] {
+  color: #be185d !important;
+}
+
+html.light [class*="bg-emerald-500/"],
+html.light [class*="bg-emerald-600/"],
+html.light [class*="bg-emerald-950"] {
+  background-color: #ecfdf5 !important;
+  border-color: #a7f3d0 !important;
+}
+html.light [class*="text-emerald-"] {
+  color: #065f46 !important;
+}
+
+html.light [class*="bg-violet-500/"],
+html.light [class*="bg-violet-600/"],
+html.light [class*="bg-violet-950"] {
+  background-color: #f5f3ff !important;
+  border-color: #ddd6fe !important;
+}
+html.light .text-violet-300,
+html.light .text-violet-400 {
+  color: #6d28d9 !important;
+}
+
+html.light [class*="bg-sky-500/"] {
+  background-color: #f0f9ff !important;
+  border-color: #bae6fd !important;
+}
+html.light .text-sky-300,
+html.light .text-sky-400 {
+  color: #0369a1 !important;
+}
+
+/* Ensure solid action buttons stay bright and readable */
+html.light button.bg-violet-600,
+html.light a.bg-violet-600,
+html.light .bg-violet-600,
+html.light .bg-violet-500 {
+  background-color: #7c3aed !important;
+  color: #ffffff !important;
+}
+
+html.light button.bg-pink-600,
+html.light a.bg-pink-600,
+html.light .bg-pink-600,
+html.light .bg-pink-500,
+html.light button[class*="bg-[#ec4899]"],
+html.light a[class*="bg-[#ec4899]"],
+html.light [class*="bg-[#ec4899]"] {
+  background-color: #ec4899 !important;
+  color: #ffffff !important;
+}
+
+html.light button.bg-violet-600 *,
+html.light a.bg-violet-600 *,
+html.light button.bg-pink-600 *,
+html.light a.bg-pink-600 *,
+html.light .bg-pink-500 *,
+html.light [class*="bg-[#ec4899]"] * {
+  color: #ffffff !important;
+}
+
+/* Scrollbar in Light Mode */
+html.light ::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+
+html.light ::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+}
+
+html.light ::-webkit-scrollbar-thumb:hover {
+  background: #ec4899;
+}

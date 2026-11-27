@@ -1,0 +1,1483 @@
+'use client';
+
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import Link from 'next/link';
+import {
+  ShieldAlert,
+  ShieldCheck,
+  Check,
+  X,
+  Trash2,
+  Eye,
+  Clock,
+  Lock,
+  Scale,
+  FileText,
+  Download,
+  Flag,
+  Image as ImageIcon,
+  Film,
+  Search,
+  Activity,
+  PauseCircle,
+  MessageSquare,
+  Send,
+} from 'lucide-react';
+import {
+  isCompletedDmcaStatus,
+  isRejectedDmcaStatus,
+  isPendingDmcaStatus,
+  getNormalizedDmcaStatus,
+} from '@/lib/dmca';
+import { MediaStrip, type MediaStripItem } from '@/components/moderation/MediaStrip';
+import LinkifiedText from '@/components/LinkifiedText';
+
+interface ModUser {
+  id: string;
+  username: string;
+  role: 'user' | 'moderator' | 'admin';
+}
+
+interface PendingAlbum {
+  id: string;
+  title: string;
+  slug: string;
+  description?: string;
+  type: 'pics_only' | 'vids_only' | 'combined';
+  status: string;
+  visibility: string;
+  createdAt: string;
+  mediaCount: number;
+  picCount?: number;
+  vidCount?: number;
+  totalSizeMB: string;
+  author: { id: string; username: string; email: string };
+  media: MediaStripItem[];
+}
+
+interface TicketAlbumPreview {
+  id: string;
+  title: string;
+  slug: string;
+  type: string;
+  status: string;
+  viewCount: number;
+  authorUsername: string;
+  mediaCount: number;
+  media: MediaStripItem[];
+}
+
+interface DmcaTicketItem {
+  id: string;
+  token: string;
+  fullName: string;
+  email: string;
+  workDescription: string;
+  originalWorkUrl?: string;
+  infringingUrls: string;
+  targetAlbumId?: string;
+  targetAlbum?: TicketAlbumPreview | null;
+  status: string;
+  resolutionReason?: string | null;
+  slaDueAt: number;
+  createdAt: string;
+}
+
+interface DmcaMessageItem {
+  id: string;
+  ticketId: string;
+  senderType: 'complainant' | 'staff';
+  senderName: string;
+  message: string;
+  createdAt: string;
+}
+
+interface ModLog {
+  id: string;
+  entityId: string;
+  entityType: string;
+  action: string;
+  reason?: string;
+  createdAt: string;
+  moderator: { id: string; username: string };
+}
+
+interface ModStats {
+  totalActions: number;
+  albumsRestricted: number;
+  albumsUnrestricted: number;
+  thisMonthActions: number;
+  monthlyApprove?: number;
+  monthlyRestrict?: number;
+  monthlyDmca?: number;
+  monthlySeries?: Array<{ key: string; label: string; year: number; count: number }>;
+  yearRangeLabel?: string;
+}
+
+interface CommunityReportItem {
+  id: string;
+  entityId: string;
+  entityType: 'album' | 'post';
+  category: 'underage' | 'non_consensual' | 'spam' | 'marketing' | 'other';
+  reason: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  status: 'pending' | 'resolved' | 'dismissed';
+  reporterId?: string | null;
+  reporterIp?: string | null;
+  reportCount?: number;
+  createdAt: string;
+  album?: {
+    id: string;
+    title: string;
+    slug: string;
+    type?: string;
+    status: string;
+    userId: string;
+    viewCount?: number;
+    authorUsername?: string;
+    mediaCount?: number;
+    media?: MediaStripItem[];
+  } | null;
+}
+
+function formatModTimeAgo(dateInput: string | number | Date): string {
+  const ts = typeof dateInput === 'number' ? dateInput : new Date(dateInput).getTime();
+  const diffMin = Math.max(1, Math.floor((Date.now() - ts) / 60_000));
+  if (diffMin < 60) return `${diffMin} min ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} hours ago`;
+  return `${Math.floor(diffHr / 24)} days ago`;
+}
+
+export default function ModerationPortalPage() {
+  const [currentUser, setCurrentUser] = useState<ModUser | null>(null);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'pending' | 'reports' | 'dmca' | 'chat' | 'restricted'>('dashboard');
+  const [staffMessages, setStaffMessages] = useState<Array<{ id: string; senderName: string; senderRole?: string | null; message: string; createdAt: string }>>([]);
+  const [staffChatInput, setStaffChatInput] = useState('');
+  const [sendingStaffChat, setSendingStaffChat] = useState(false);
+  const [albums, setAlbums] = useState<PendingAlbum[]>([]);
+  const [pendingSearch, setPendingSearch] = useState('');
+  const [loadingQueue, setLoadingQueue] = useState(false);
+
+  const [dmcaTickets, setDmcaTickets] = useState<DmcaTicketItem[]>([]);
+  const [dmcaStatusFilter, setDmcaStatusFilter] = useState<'pending' | 'all' | 'completed' | 'rejected'>('pending');
+
+  const [communityReports, setCommunityReports] = useState<CommunityReportItem[]>([]);
+  const [loadingReports, setLoadingReports] = useState(false);
+  const [reportSearch, setReportSearch] = useState('');
+  const [reportStatusFilter, setReportStatusFilter] = useState<'pending' | 'resolved' | 'dismissed' | 'all'>('pending');
+  const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
+
+  const [logs, setLogs] = useState<ModLog[]>([]);
+  const [auditPage, setAuditPage] = useState(1);
+  const [stats, setStats] = useState<ModStats | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [nowTs, setNowTs] = useState(0);
+
+  // Restrict Modal
+  const [restrictAlbumTarget, setRestrictAlbumTarget] = useState<PendingAlbum | null>(null);
+  const [restrictReason, setRestrictReason] = useState('Non-consensual or policy violation');
+
+  // DMCA Dossier Modal
+  const [selectedTicket, setSelectedTicket] = useState<DmcaTicketItem | null>(null);
+  const [ticketMessages, setTicketMessages] = useState<DmcaMessageItem[]>([]);
+  const [loadingTicketMessages, setLoadingTicketMessages] = useState(false);
+  const [ticketReplyText, setTicketReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+  const [targetTicketStatus, setTargetTicketStatus] = useState<'pending' | 'completed' | 'rejected'>('pending');
+  const [resolutionReasonInput, setResolutionReasonInput] = useState('');
+  const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [statusFeedback, setStatusFeedback] = useState('');
+
+  // Lock background scroll when modal is open
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (restrictAlbumTarget || selectedTicket) {
+      const prev = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      return () => {
+        document.body.style.overflow = prev;
+      };
+    }
+  }, [restrictAlbumTarget, selectedTicket]);
+
+  const fetchStaffChat = useCallback(async () => {
+    try {
+      const res = await fetch('/api/chat?channel=mod_staff');
+      const data = await res.json();
+      if (res.ok) setStaffMessages(data.messages || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleSendStaffChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!staffChatInput.trim()) return;
+    setSendingStaffChat(true);
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'mod_staff', message: staffChatInput.trim() }),
+      });
+      if (res.ok) {
+        setStaffChatInput('');
+        void fetchStaffChat();
+      }
+    } finally {
+      setSendingStaffChat(false);
+    }
+  };
+
+  const fetchQueue = useCallback(async () => {
+    setLoadingQueue(true);
+    try {
+      const res = await fetch('/api/moderation');
+      const data = await res.json();
+      if (res.ok) {
+        setAlbums(data.albums || []);
+        setDmcaTickets(data.dmca || []);
+        setLogs(data.logs || []);
+        setStats(data.stats || null);
+      }
+    } catch {
+      // safe fallback
+    } finally {
+      setLoadingQueue(false);
+    }
+  }, []);
+
+  const fetchCommunityReports = useCallback(async () => {
+    setLoadingReports(true);
+    try {
+      const res = await fetch('/api/reports');
+      const data = await res.json();
+      if (res.ok && data.reports) {
+        setCommunityReports(data.reports);
+      }
+    } catch {
+      // safe fallback
+    } finally {
+      setLoadingReports(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    queueMicrotask(() => setNowTs(Date.now()));
+    fetch('/api/auth/me')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.user && (data.user.role === 'moderator' || data.user.role === 'admin')) {
+          setCurrentUser(data.user);
+          queueMicrotask(() => {
+            void fetchQueue();
+            void fetchCommunityReports();
+          });
+        }
+        setCheckingAuth(false);
+      })
+      .catch(() => setCheckingAuth(false));
+  }, [fetchQueue, fetchCommunityReports]);
+
+  const handleAlbumAction = async (
+    entityId: string,
+    action: 'approve' | 'reject' | 'restrict' | 'restore' | 'delete',
+    reason?: string
+  ) => {
+    try {
+      const res = await fetch('/api/moderation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entityId, entityType: 'album', action, reason }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Action failed.');
+        return;
+      }
+      setActionMessage(data.message);
+      setTimeout(() => setActionMessage(null), 4000);
+      setRestrictAlbumTarget(null);
+      void fetchQueue();
+    } catch {
+      alert('Network error.');
+    }
+  };
+
+  const handleUpdateReport = async (
+    reportId: string,
+    status: 'pending' | 'resolved' | 'dismissed',
+    restrictAlbum = false
+  ) => {
+    try {
+      const res = await fetch('/api/reports', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reportId, status, restrictAlbum }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Failed to update report.');
+        return;
+      }
+      setActionMessage(restrictAlbum ? 'Album restricted & report resolved.' : data.message);
+      setTimeout(() => setActionMessage(null), 4000);
+      void fetchCommunityReports();
+      void fetchQueue();
+    } catch {
+      alert('Network error.');
+    }
+  };
+
+  const handleDeleteReport = async (reportId: string) => {
+    if (!confirm('Permanently delete this report record?')) return;
+    try {
+      const res = await fetch(`/api/reports?id=${encodeURIComponent(reportId)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Failed to delete report.');
+        return;
+      }
+      setActionMessage('Report deleted.');
+      void fetchCommunityReports();
+    } catch {
+      alert('Network error.');
+    }
+  };
+
+  const handleOpenTicket = async (ticket: DmcaTicketItem) => {
+    setSelectedTicket(ticket);
+    setTargetTicketStatus(getNormalizedDmcaStatus(ticket.status));
+    setResolutionReasonInput(ticket.resolutionReason || '');
+    setStatusFeedback('');
+    setTicketReplyText('');
+    setLoadingTicketMessages(true);
+    try {
+      const res = await fetch(`/api/dmca?token=${encodeURIComponent(ticket.token)}`);
+      const data = await res.json();
+      setTicketMessages(res.ok && data.messages ? data.messages : []);
+    } catch {
+      setTicketMessages([]);
+    } finally {
+      setLoadingTicketMessages(false);
+    }
+  };
+
+  const handleDmcaQuickAction = async (
+    ticket: DmcaTicketItem,
+    mode: 'hold' | 'restrict' | 'reject'
+  ) => {
+    const status = mode === 'reject' ? 'rejected' : 'pending';
+    const restrictAlbum = mode === 'restrict';
+    const resolutionReason =
+      mode === 'hold'
+        ? 'Held for user reply / clarification.'
+        : mode === 'restrict'
+        ? 'Album restricted pending DMCA review.'
+        : 'DMCA notice rejected.';
+
+    try {
+      const res = await fetch('/api/dmca', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_status',
+          ticketId: ticket.id,
+          status,
+          resolutionReason,
+          restrictAlbum,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Failed to update DMCA ticket.');
+        return;
+      }
+      setActionMessage(
+        mode === 'hold'
+          ? `DMCA ${ticket.token} held for user reply.`
+          : mode === 'restrict'
+          ? `Target album restricted for ${ticket.token}.`
+          : `DMCA ${ticket.token} rejected.`
+      );
+      setTimeout(() => setActionMessage(null), 4000);
+      void fetchQueue();
+    } catch {
+      alert('Network error.');
+    }
+  };
+
+  const handleUpdateTicketStatus = async (e: React.FormEvent, restrictAlbum = false) => {
+    e.preventDefault();
+    if (!selectedTicket || !resolutionReasonInput.trim()) return;
+    setUpdatingStatus(true);
+    setStatusFeedback('');
+    try {
+      const res = await fetch('/api/dmca', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_status',
+          ticketId: selectedTicket.id,
+          status: targetTicketStatus,
+          resolutionReason: resolutionReasonInput.trim(),
+          restrictAlbum,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatusFeedback(data.error || 'Update failed.');
+        return;
+      }
+      setSelectedTicket(data.ticket);
+      setTicketMessages(data.messages || []);
+      setStatusFeedback('Ticket updated.');
+      void fetchQueue();
+    } catch {
+      setStatusFeedback('Network error.');
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  const handleSendTicketReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTicket || !ticketReplyText.trim() || sendingReply) return;
+    setSendingReply(true);
+    try {
+      const res = await fetch('/api/dmca', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'reply',
+          ticketId: selectedTicket.id,
+          message: ticketReplyText.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.messages) {
+        setTicketMessages(data.messages);
+        setTicketReplyText('');
+      }
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const isAdmin = currentUser?.role === 'admin';
+  const pendingQueue = useMemo(() => albums.filter((a) => a.status === 'pending_review'), [albums]);
+  const restrictedAlbums = useMemo(() => albums.filter((a) => a.status === 'restricted'), [albums]);
+  const restrictedReports = useMemo(
+    () => communityReports.filter((r) => r.album?.status === 'restricted'),
+    [communityReports]
+  );
+
+  const filteredPending = useMemo(() => {
+    const q = pendingSearch.trim().toLowerCase();
+    if (!q) return pendingQueue;
+    return pendingQueue.filter(
+      (a) =>
+        a.title.toLowerCase().includes(q) ||
+        a.author.username.toLowerCase().includes(q) ||
+        a.id.toLowerCase().includes(q)
+    );
+  }, [pendingQueue, pendingSearch]);
+
+  const filteredReports = useMemo(() => {
+    return communityReports
+      .filter((rep) => {
+        const matchStatus = !isAdmin
+          ? rep.status === 'pending'
+          : reportStatusFilter === 'all' || rep.status === reportStatusFilter;
+        const q = reportSearch.trim().toLowerCase();
+        const matchQ =
+          !q ||
+          rep.reason.toLowerCase().includes(q) ||
+          (rep.album?.title || '').toLowerCase().includes(q) ||
+          rep.entityId.toLowerCase().includes(q);
+        return matchStatus && matchQ;
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }, [communityReports, reportStatusFilter, reportSearch, isAdmin]);
+
+  const filteredDmca = useMemo(() => {
+    if (dmcaStatusFilter === 'all') return dmcaTickets;
+    return dmcaTickets.filter((t) => getNormalizedDmcaStatus(t.status) === dmcaStatusFilter);
+  }, [dmcaTickets, dmcaStatusFilter]);
+
+  if (checkingAuth) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#08090d]">
+        <div className="w-8 h-8 border-2 border-pink-500/30 border-t-pink-500 rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center p-6 text-center space-y-4">
+        <ShieldAlert className="w-12 h-12 text-pink-500" />
+        <h1 className="text-xl font-black text-white">Staff Access Required</h1>
+        <p className="text-xs text-zinc-400 max-w-sm">
+          This portal is restricted to verified moderators and administrators.
+        </p>
+        <Link href="/albums" className="px-4 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-bold text-white">
+          Return to Albums
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#08090d] text-zinc-100 pb-24 md:pb-12">
+      <main className="max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4">
+        {/* Compact Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-pink-500/15 border border-pink-500/30 text-pink-400 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
+                <span>Moderation</span>
+                <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-bold uppercase text-zinc-300">
+                  {currentUser.role}
+                </span>
+              </h1>
+              <p className="text-[11px] text-zinc-400">Dashboard, Approve Albums, Reports &amp; DMCA</p>
+            </div>
+          </div>
+
+          {isAdmin && (
+            <div className="flex items-center gap-2">
+              <a
+                href="/api/moderation/export"
+                download
+                className="px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/10 border border-white/10 text-[11px] font-bold text-zinc-200 inline-flex items-center gap-1"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">CSV</span>
+              </a>
+              <Link
+                href="/admin"
+                className="px-2.5 py-1.5 rounded-xl bg-pink-600 hover:bg-pink-500 text-[11px] font-bold text-white"
+              >
+                Admin
+              </Link>
+            </div>
+          )}
+        </div>
+
+        {/* Exact 4 Tabs for Moderator (+ Restricted tab for Admin) */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 whitespace-nowrap">
+          <button
+            onClick={() => setActiveTab('dashboard')}
+            className={`px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              activeTab === 'dashboard' ? 'bg-[#ec4899] text-white' : 'bg-[#121216] border border-zinc-800 text-zinc-300'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span>Dashboard</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('pending')}
+            className={`px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              activeTab === 'pending' ? 'bg-[#ec4899] text-white' : 'bg-[#121216] border border-zinc-800 text-zinc-300'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            <span>Approve Albums ({pendingQueue.length})</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setActiveTab('reports');
+              void fetchCommunityReports();
+            }}
+            className={`px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              activeTab === 'reports' ? 'bg-[#ec4899] text-white' : 'bg-[#121216] border border-zinc-800 text-zinc-300'
+            }`}
+          >
+            <Flag className="w-3.5 h-3.5" />
+            <span>Reports ({communityReports.filter((r) => r.status === 'pending').length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('dmca')}
+            className={`px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              activeTab === 'dmca' ? 'bg-[#ec4899] text-white' : 'bg-[#121216] border border-zinc-800 text-zinc-300'
+            }`}
+          >
+            <Scale className="w-3.5 h-3.5" />
+            <span>DMCA ({dmcaTickets.filter((t) => isPendingDmcaStatus(t.status)).length})</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setActiveTab('chat');
+              void fetchStaffChat();
+            }}
+            className={`px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              activeTab === 'chat' ? 'bg-[#ec4899] text-white' : 'bg-[#121216] border border-zinc-800 text-zinc-300'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>Chat</span>
+          </button>
+
+          {isAdmin && (
+            <button
+              onClick={() => setActiveTab('restricted')}
+              className={`px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                activeTab === 'restricted' ? 'bg-[#ec4899] text-white' : 'bg-[#121216] border border-zinc-800 text-zinc-300'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Restricted ({restrictedAlbums.length})</span>
+            </button>
+          )}
+        </div>
+
+        {actionMessage && (
+          <div className="px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center justify-between">
+            <span>{actionMessage}</span>
+            <button onClick={() => setActionMessage(null)} className="cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* TAB 1: DASHBOARD (Restricted Albums + Paginated Audit Logs + 5-Month Bar Graph at bottom) */}
+        {activeTab === 'dashboard' && (
+          <section className="space-y-4">
+            {/* Restricted Albums (not deleted by admin) */}
+            <div className="space-y-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                Restricted Albums ({restrictedAlbums.length})
+              </h2>
+              {restrictedAlbums.length === 0 ? (
+                <div className="p-6 rounded-2xl bg-[#121216] border border-zinc-800 text-center text-xs text-zinc-500">
+                  No restricted albums visible.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {restrictedAlbums.map((album) => {
+                    const pics = album.picCount ?? album.media.filter((m) => m.mediaType === 'image').length;
+                    const vids = album.vidCount ?? album.media.filter((m) => m.mediaType === 'video').length;
+                    return (
+                      <div key={album.id} className="p-3.5 sm:p-4 rounded-2xl bg-[#121216] border border-zinc-800/90 space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2.5 py-0.5 rounded-full bg-pink-500/15 border border-pink-500/40 text-pink-300 text-[10px] font-black uppercase">
+                            RESTRICTED
+                          </span>
+                          {album.type && (
+                            <span className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-700 text-zinc-300 text-[10px] font-bold uppercase">
+                              {album.type.replace('_', ' ')}
+                            </span>
+                          )}
+                          <Link href={`/albums/${album.id}`} target="_blank" className="text-sm font-bold text-white hover:text-pink-400">
+                            {album.title}
+                          </Link>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                          <span className="font-mono text-zinc-500">#{album.id.slice(0, 10)}</span>
+                          <span>·</span>
+                          <span className="font-semibold text-zinc-300">
+                            {album.author.username === 'anonymous' ? 'Anonymous' : `@${album.author.username}`}
+                          </span>
+                          <span>·</span>
+                          <span>{formatModTimeAgo(album.createdAt)}</span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 font-bold">
+                            <ImageIcon className="w-3 h-3 text-emerald-400" />
+                            <span>{pics}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 font-bold">
+                            <Film className="w-3 h-3 text-sky-400" />
+                            <span>{vids}</span>
+                          </span>
+                        </div>
+
+                        <MediaStrip albumId={album.id} media={album.media} />
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            onClick={() => void handleAlbumAction(album.id, 'restore')}
+                            className="px-3 py-1.5 rounded-full bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Unrestrict</span>
+                          </button>
+                          {isAdmin && (
+                            <button
+                              onClick={() => {
+                                if (confirm(`Move "${album.title}" to Recycle Bin?`)) {
+                                  void handleAlbumAction(album.id, 'delete');
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-full bg-pink-600/15 hover:bg-pink-600/30 border border-pink-500/40 text-pink-400 text-xs font-bold inline-flex items-center gap-1 cursor-pointer ml-auto"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Audit Logs & Work (10 per page) */}
+            <div className="space-y-2">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400">Audit Logs &amp; Work</h2>
+              {logs.length === 0 ? (
+                <div className="p-6 rounded-2xl bg-[#121216] border border-zinc-800 text-center text-xs text-zinc-500">
+                  No moderation actions logged yet.
+                </div>
+              ) : (() => {
+                const perPage = 10;
+                const totalPages = Math.max(1, Math.ceil(logs.length / perPage));
+                const safePage = Math.min(auditPage, totalPages);
+                const pageLogs = logs.slice((safePage - 1) * perPage, safePage * perPage);
+                const pageNums: (number | '...')[] = [];
+                if (totalPages <= 5) {
+                  for (let p = 1; p <= totalPages; p++) pageNums.push(p);
+                } else {
+                  pageNums.push(1);
+                  if (safePage > 3) pageNums.push('...');
+                  for (let p = Math.max(2, safePage - 1); p <= Math.min(totalPages - 1, safePage + 1); p++) {
+                    pageNums.push(p);
+                  }
+                  if (safePage < totalPages - 2) pageNums.push('...');
+                  pageNums.push(totalPages);
+                }
+                return (
+                  <div className="space-y-2">
+                    <div className="rounded-2xl bg-[#121216] border border-zinc-800 divide-y divide-zinc-800/70">
+                      {pageLogs.map((l) => (
+                        <div key={l.id} className="p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-bold text-white">@{l.moderator.username}</span>{' '}
+                            <span className="text-pink-400 font-bold uppercase">{l.action}</span>{' '}
+                            <span className="text-zinc-400 break-words">{l.reason || l.entityId}</span>
+                          </div>
+                          <span className="text-[11px] text-zinc-500 shrink-0">{formatModTimeAgo(l.createdAt)}</span>
+                        </div>
+                      ))}
+                    </div>
+                    {totalPages > 1 && (
+                      <div className="flex items-center justify-center gap-1.5 pt-1">
+                        {pageNums.map((p, idx) =>
+                          p === '...' ? (
+                            <span key={`dots-${idx}`} className="px-2 text-xs text-zinc-500">...</span>
+                          ) : (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={() => setAuditPage(p)}
+                              className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                                safePage === p
+                                  ? 'bg-[#ec4899] text-white'
+                                  : 'bg-[#121216] border border-zinc-800 text-zinc-300 hover:border-pink-500/50'
+                              }`}
+                            >
+                              {p}
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* 5-Month Actions Performed Bar Graph (at end of Dashboard) */}
+            {(() => {
+              const series = stats?.monthlySeries || [];
+              const maxVal = Math.max(1, ...series.map((b) => b.count));
+              const midVal = Math.round(maxVal / 2);
+              return (
+                <div className="p-4 rounded-2xl bg-[#121216] border border-zinc-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-300">
+                      Monthly Actions Performed
+                    </h2>
+                    <span className="text-xs font-mono font-bold text-pink-400">
+                      {stats?.yearRangeLabel || new Date().getFullYear()}
+                    </span>
+                  </div>
+
+                  <div className="flex items-stretch gap-2 h-40 pt-4 px-2.5 bg-zinc-950/70 rounded-xl border border-zinc-800/80 pb-3">
+                    {/* Y-Axis: Number of actions */}
+                    <div className="flex flex-col justify-between text-[10px] font-mono text-zinc-500 pb-5 pr-1 border-r border-zinc-800/80 select-none">
+                      <span>{maxVal}</span>
+                      <span>{midVal}</span>
+                      <span>0</span>
+                    </div>
+
+                    {/* X-Axis: 5 Months */}
+                    <div className="flex-1 grid grid-cols-5 gap-2 items-end h-full">
+                      {series.map((bar) => {
+                        const pct = bar.count > 0 ? Math.max(10, Math.round((bar.count / maxVal) * 100)) : 4;
+                        return (
+                          <div key={bar.key} className="flex flex-col items-center justify-end h-full gap-1">
+                            <span className="text-[11px] font-black text-white font-mono">{bar.count}</span>
+                            <div className="w-full max-w-[38px] flex-1 flex items-end">
+                              <div
+                                className="w-full rounded-t-lg bg-[#ec4899] transition-all duration-300"
+                                style={{ height: `${pct}%` }}
+                              />
+                            </div>
+                            <span className="text-[11px] font-bold text-zinc-400">{bar.label}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </section>
+        )}
+
+        {/* TAB 2: APPROVE ALBUMS */}
+        {activeTab === 'pending' && (
+          <section className="space-y-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search pending albums..."
+                value={pendingSearch}
+                onChange={(e) => setPendingSearch(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#121216] border border-zinc-800 text-xs text-white outline-none focus:border-pink-500"
+              />
+            </div>
+
+            {loadingQueue ? (
+              <div className="py-12 flex justify-center">
+                <div className="w-7 h-7 border-2 border-pink-500/30 border-t-pink-500 rounded-full animate-spin" />
+              </div>
+            ) : filteredPending.length === 0 ? (
+              <div className="p-10 rounded-2xl bg-[#121216] border border-zinc-800 text-center text-xs text-zinc-400">
+                No pending albums to approve.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredPending.map((album) => {
+                  const pics = album.picCount ?? album.media.filter((m) => m.mediaType === 'image').length;
+                  const vids = album.vidCount ?? album.media.filter((m) => m.mediaType === 'video').length;
+                  return (
+                    <div key={album.id} className="p-3.5 sm:p-4 rounded-2xl bg-[#121216] border border-zinc-800/90 space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase">
+                          PENDING
+                        </span>
+                        {album.type && (
+                          <span className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-700 text-zinc-300 text-[10px] font-bold uppercase">
+                            {album.type.replace('_', ' ')}
+                          </span>
+                        )}
+                        <Link href={`/albums/${album.id}`} target="_blank" className="text-sm font-bold text-white hover:text-pink-400">
+                          {album.title}
+                        </Link>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                        <span className="font-mono text-zinc-500">#{album.id.slice(0, 10)}</span>
+                        <span>·</span>
+                        <span className="font-semibold text-zinc-300">
+                          {album.author.username === 'anonymous' ? 'Anonymous' : `@${album.author.username}`}
+                        </span>
+                        <span>·</span>
+                        <span>{formatModTimeAgo(album.createdAt)}</span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 font-bold">
+                          <ImageIcon className="w-3 h-3 text-emerald-400" />
+                          <span>{pics}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 font-bold">
+                          <Film className="w-3 h-3 text-sky-400" />
+                          <span>{vids}</span>
+                        </span>
+                      </div>
+
+                      <MediaStrip albumId={album.id} media={album.media} />
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          onClick={() => void handleAlbumAction(album.id, 'approve')}
+                          className="px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Approve</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setRestrictAlbumTarget(album);
+                            setRestrictReason('Policy violation');
+                          }}
+                          className="px-3 py-1.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Restrict</span>
+                        </button>
+                        {isAdmin && (
+                          <button
+                            onClick={() => {
+                              if (confirm(`Move "${album.title}" to Recycle Bin?`)) {
+                                void handleAlbumAction(album.id, 'delete');
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-full bg-pink-600/20 hover:bg-pink-600/30 border border-pink-500/40 text-pink-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer ml-auto"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 3: REPORTS */}
+        {activeTab === 'reports' && (
+          <section className="space-y-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search reports..."
+                value={reportSearch}
+                onChange={(e) => setReportSearch(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#121216] border border-zinc-800 text-xs text-white outline-none focus:border-pink-500"
+              />
+            </div>
+
+            {isAdmin && (
+              <div className="flex items-center gap-1.5 overflow-x-auto">
+                {(['pending', 'resolved', 'dismissed', 'all'] as const).map((st) => (
+                  <button
+                    key={st}
+                    onClick={() => setReportStatusFilter(st)}
+                    className={`px-3 py-1 rounded-full text-xs font-bold capitalize cursor-pointer ${
+                      reportStatusFilter === st ? 'bg-[#ec4899] text-white' : 'bg-[#121216] border border-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {loadingReports ? (
+              <div className="py-12 flex justify-center">
+                <div className="w-7 h-7 border-2 border-pink-500/30 border-t-pink-500 rounded-full animate-spin" />
+              </div>
+            ) : filteredReports.length === 0 ? (
+              <div className="p-10 rounded-2xl bg-[#121216] border border-zinc-800 text-center text-xs text-zinc-400">
+                No {reportStatusFilter} reports found.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredReports.map((rep) => {
+                  const key = `rep:${rep.id}`;
+                  const isExpanded = Boolean(expandedItems[key]);
+                  return (
+                    <div key={rep.id} className="p-3.5 sm:p-4 rounded-2xl bg-[#121216] border border-zinc-800/90 space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase">
+                          {rep.reportCount || 1} {(rep.reportCount || 1) === 1 ? 'REPORT' : 'REPORTS'}
+                        </span>
+                        {rep.album?.type && (
+                          <span className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-700 text-zinc-300 text-[10px] font-bold uppercase">
+                            {rep.album.type.replace('_', ' ')}
+                          </span>
+                        )}
+                        {rep.album ? (
+                          <Link href={`/albums/${rep.album.id}`} target="_blank" className="text-sm font-bold text-white hover:text-pink-400">
+                            {rep.album.title}
+                          </Link>
+                        ) : (
+                          <span className="text-xs font-bold text-zinc-400 font-mono">#{rep.entityId.slice(0, 12)}</span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                        <span className="font-mono text-zinc-500">#{rep.entityId.slice(0, 10)}</span>
+                        {rep.album?.authorUsername && (
+                          <>
+                            <span>·</span>
+                            <Link href={`/users/${encodeURIComponent(rep.album.authorUsername)}`} className="font-semibold text-zinc-300 hover:text-white">
+                              @{rep.album.authorUsername}
+                            </Link>
+                          </>
+                        )}
+                        <span>·</span>
+                        <span>{formatModTimeAgo(rep.createdAt)}</span>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="text-xs font-bold text-pink-400 capitalize">
+                          {rep.category.replace('_', ' ')}
+                        </div>
+                        <p className={`text-xs font-normal text-zinc-200 leading-relaxed ${isExpanded ? '' : 'line-clamp-2'}`}>
+                          <LinkifiedText text={rep.reason} />
+                        </p>
+                        {rep.reason.length > 90 && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedItems((prev) => ({ ...prev, [key]: !prev[key] }))}
+                            className="text-[11px] font-bold text-pink-400 hover:text-pink-300 cursor-pointer"
+                          >
+                            {isExpanded ? 'Show less' : 'Expand full reason'}
+                          </button>
+                        )}
+                      </div>
+
+                      {rep.album && (
+                        <div className="flex items-center gap-2 text-[11px] text-zinc-300">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800">
+                            <ImageIcon className="w-3 h-3 text-zinc-400" />
+                            <span>{rep.album.mediaCount ?? 0}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800">
+                            <Eye className="w-3 h-3 text-zinc-400" />
+                            <span>{rep.album.viewCount ?? 0}</span>
+                          </span>
+                        </div>
+                      )}
+
+                      {rep.album?.media && <MediaStrip albumId={rep.album.id} media={rep.album.media} />}
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {rep.status === 'pending' && (
+                          <>
+                            <button
+                              onClick={() => void handleUpdateReport(rep.id, 'resolved', true)}
+                              className="px-3 py-1.5 rounded-full bg-zinc-900 hover:bg-amber-500/20 border border-zinc-700 hover:border-amber-500/50 text-zinc-200 hover:text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>Restrict</span>
+                            </button>
+                            <button
+                              onClick={() => void handleUpdateReport(rep.id, 'dismissed', false)}
+                              className="px-3 py-1.5 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>Dismiss</span>
+                            </button>
+                          </>
+                        )}
+                        {isAdmin && (
+                          <button
+                            onClick={() => {
+                              if (rep.album) {
+                                if (confirm(`Move "${rep.album.title}" to Recycle Bin?`)) {
+                                  void handleAlbumAction(rep.album.id, 'delete');
+                                }
+                              } else {
+                                void handleDeleteReport(rep.id);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-full bg-pink-600/15 hover:bg-pink-600/30 border border-pink-500/40 text-pink-400 text-xs font-bold inline-flex items-center gap-1 cursor-pointer ml-auto"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 4: DMCA */}
+        {activeTab === 'dmca' && (
+          <section className="space-y-3">
+            <div className="flex items-center gap-1.5 overflow-x-auto">
+              {(['pending', 'all', 'completed', 'rejected'] as const).map((st) => (
+                <button
+                  key={st}
+                  onClick={() => setDmcaStatusFilter(st)}
+                  className={`px-3 py-1 rounded-full text-xs font-bold capitalize cursor-pointer ${
+                    dmcaStatusFilter === st ? 'bg-[#ec4899] text-white' : 'bg-[#121216] border border-zinc-800 text-zinc-400'
+                  }`}
+                >
+                  {st === 'completed' ? 'Resolved' : st}
+                </button>
+              ))}
+            </div>
+
+            {filteredDmca.length === 0 ? (
+              <div className="p-10 rounded-2xl bg-[#121216] border border-zinc-800 text-center text-xs text-zinc-400">
+                No {dmcaStatusFilter === 'completed' ? 'resolved' : dmcaStatusFilter} DMCA tickets.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredDmca.map((ticket) => {
+                  const key = `dmca:${ticket.id}`;
+                  const isExpanded = Boolean(expandedItems[key]);
+                  const remainingHours = Math.max(0, Math.floor((ticket.slaDueAt - (nowTs || 0)) / 3600000));
+                  return (
+                    <div key={ticket.id} className="p-3.5 sm:p-4 rounded-2xl bg-[#121216] border border-zinc-800/90 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-500/30 text-violet-300 font-mono text-[10px] font-bold">
+                            {ticket.token}
+                          </span>
+                          {ticket.targetAlbum ? (
+                            <Link href={`/albums/${ticket.targetAlbum.id}`} target="_blank" className="text-sm font-bold text-white hover:text-pink-400">
+                              {ticket.targetAlbum.title}
+                            </Link>
+                          ) : (
+                            <span className="text-xs font-bold text-zinc-300">{ticket.fullName}</span>
+                          )}
+                        </div>
+                        {isPendingDmcaStatus(ticket.status) && (
+                          <span className="px-2 py-0.5 rounded-full bg-pink-500/15 text-pink-300 border border-pink-500/30 text-[10px] font-bold">
+                            {remainingHours}h SLA
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="text-[11px] text-zinc-400 flex flex-wrap items-center gap-2">
+                        <span>Claimant: {ticket.fullName}</span>
+                        <span>·</span>
+                        <span>{formatModTimeAgo(ticket.createdAt)}</span>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="text-xs font-bold text-pink-400">DMCA Takedown</div>
+                        <p className={`text-xs font-normal text-zinc-200 leading-relaxed ${isExpanded ? '' : 'line-clamp-2'}`}>
+                          <LinkifiedText text={ticket.workDescription} />
+                        </p>
+                        <div className="text-[11px] text-zinc-400 break-all">
+                          <strong className="text-zinc-300">URLs:</strong> {ticket.infringingUrls}
+                        </div>
+                        {ticket.workDescription.length > 90 && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedItems((prev) => ({ ...prev, [key]: !prev[key] }))}
+                            className="text-[11px] font-bold text-pink-400 hover:text-pink-300 cursor-pointer"
+                          >
+                            {isExpanded ? 'Show less' : 'Expand full reason'}
+                          </button>
+                        )}
+                      </div>
+
+                      {ticket.targetAlbum && <MediaStrip albumId={ticket.targetAlbum.id} media={ticket.targetAlbum.media} />}
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          onClick={() => void handleOpenTicket(ticket)}
+                          className="px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Reply / Details</span>
+                        </button>
+                        <button
+                          onClick={() => void handleDmcaQuickAction(ticket, 'hold')}
+                          className="px-3 py-1.5 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <PauseCircle className="w-3.5 h-3.5 text-sky-400" />
+                          <span>Hold for User Reply</span>
+                        </button>
+                        <button
+                          onClick={() => void handleDmcaQuickAction(ticket, 'restrict')}
+                          className="px-3 py-1.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Restrict</span>
+                        </button>
+                        <button
+                          onClick={() => void handleDmcaQuickAction(ticket, 'reject')}
+                          className="px-3 py-1.5 rounded-full bg-pink-600/20 hover:bg-pink-600/30 border border-pink-500/40 text-pink-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Reject</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 5 (ADMIN ONLY): SEPARATE RESTRICTED ITEMS (ALBUMS + REPORTS SEPARATELY) */}
+        {isAdmin && activeTab === 'restricted' && (
+          <section className="space-y-6">
+            <div className="space-y-2.5">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                Restricted Albums ({restrictedAlbums.length})
+              </h2>
+              {restrictedAlbums.length === 0 ? (
+                <div className="p-6 rounded-2xl bg-[#121216] border border-zinc-800 text-center text-xs text-zinc-500">
+                  No restricted albums.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {restrictedAlbums.map((a) => (
+                    <div key={a.id} className="p-3.5 rounded-2xl bg-[#121216] border border-zinc-800 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div>
+                          <Link href={`/albums/${a.id}`} target="_blank" className="font-bold text-white hover:text-pink-400">
+                            {a.title}
+                          </Link>
+                          <div className="text-[11px] text-zinc-400">@{a.author.username} · {formatModTimeAgo(a.createdAt)}</div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => void handleAlbumAction(a.id, 'restore')}
+                            className="px-3 py-1 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 font-bold cursor-pointer"
+                          >
+                            Unrestrict
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (confirm(`Move "${a.title}" to Recycle Bin?`)) {
+                                void handleAlbumAction(a.id, 'delete');
+                              }
+                            }}
+                            className="px-3 py-1 rounded-full bg-pink-600/20 border border-pink-500/40 text-pink-300 font-bold cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                      <MediaStrip albumId={a.id} media={a.media} />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2.5">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                Restricted Reports ({restrictedReports.length})
+              </h2>
+              {restrictedReports.length === 0 ? (
+                <div className="p-6 rounded-2xl bg-[#121216] border border-zinc-800 text-center text-xs text-zinc-500">
+                  No restricted reports.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {restrictedReports.map((rep) => (
+                    <div key={rep.id} className="p-3.5 rounded-2xl bg-[#121216] border border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div>
+                        <span className="font-bold text-pink-400 capitalize">{rep.category.replace('_', ' ')}</span>
+                        <span className="text-zinc-400"> — {rep.album?.title || rep.entityId}</span>
+                        <p className="text-[11px] text-zinc-300 mt-0.5"><LinkifiedText text={rep.reason} /></p>
+                      </div>
+                      <button
+                        onClick={() => void handleDeleteReport(rep.id)}
+                        className="px-3 py-1 rounded-full bg-pink-600/20 border border-pink-500/40 text-pink-300 font-bold cursor-pointer"
+                      >
+                        Delete Report
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* TAB 5: STAFF CHAT */}
+        {activeTab === 'chat' && (
+          <section className="rounded-2xl bg-[#121216] border border-zinc-800/90 p-4 space-y-4">
+            <div className="flex items-center justify-between border-b border-zinc-800 pb-2.5">
+              <div className="flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-pink-400" />
+                <h2 className="text-sm font-bold text-white">Moderator &amp; Admin Staff Chat</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchStaffChat()}
+                className="text-[11px] font-semibold text-zinc-400 hover:text-white cursor-pointer"
+              >
+                Refresh
+              </button>
+            </div>
+
+            <div className="max-h-80 overflow-y-auto flex flex-col gap-[2px] pr-1">
+              {staffMessages.length === 0 ? (
+                <p className="text-xs text-zinc-500 text-center py-6">No staff messages yet.</p>
+              ) : (
+                staffMessages.map((msg) => {
+                  const isMine = currentUser?.username && msg.senderName === currentUser.username;
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                    >
+                      <div
+                        className={`max-w-[82%] px-3 py-2 rounded-2xl text-xs whitespace-pre-wrap break-words ${
+                          isMine
+                            ? 'bg-[#ec4899] text-white rounded-br-sm'
+                            : 'bg-zinc-900 border border-zinc-800 text-zinc-200 rounded-bl-sm'
+                        }`}
+                      >
+                        <LinkifiedText text={msg.message} />
+                      </div>
+                      <div className="mt-0.5 px-1 text-[10px] text-zinc-500 flex items-center gap-1">
+                        <span className="font-semibold text-zinc-400">@{msg.senderName}</span>
+                        <span>·</span>
+                        <span>{formatModTimeAgo(msg.createdAt)}</span>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <form onSubmit={handleSendStaffChat} className="flex gap-2 pt-2 border-t border-zinc-800">
+              <input
+                type="text"
+                placeholder="Message moderation team..."
+                value={staffChatInput}
+                onChange={(e) => setStaffChatInput(e.target.value)}
+                className="flex-1 px-3.5 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white outline-none focus:border-pink-500"
+              />
+              <button
+                type="submit"
+                disabled={sendingStaffChat || !staffChatInput.trim()}
+                className="px-4 py-2 rounded-xl bg-[#ec4899] hover:bg-pink-500 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Send</span>
+              </button>
+            </form>
+          </section>
+        )}
+
+        {/* Restrict Modal */}
+        {restrictAlbumTarget && (
+          <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="max-w-md w-full rounded-2xl bg-[#121216] border border-zinc-800 p-5 space-y-4">
+              <h3 className="text-sm font-bold text-white">Restrict &ldquo;{restrictAlbumTarget.title}&rdquo;</h3>
+              <textarea
+                rows={3}
+                value={restrictReason}
+                onChange={(e) => setRestrictReason(e.target.value)}
+                className="w-full p-3 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button onClick={() => setRestrictAlbumTarget(null)} className="px-3.5 py-2 rounded-xl bg-zinc-900 text-xs text-zinc-300 cursor-pointer">
+                  Cancel
+                </button>
+                <button
+                  onClick={() => void handleAlbumAction(restrictAlbumTarget.id, 'restrict', restrictReason)}
+                  className="px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 text-xs font-bold cursor-pointer"
+                >
+                  Confirm Restrict
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* DMCA Dossier Modal */}
+        {selectedTicket && (
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+            <div className="max-w-2xl w-full max-h-[88vh] overflow-y-auto rounded-2xl bg-[#121216] border border-zinc-800 p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-bold text-violet-300">{selectedTicket.token}</span>
+                  <span className="text-xs text-zinc-400">
+                    {isCompletedDmcaStatus(selectedTicket.status) ? 'Resolved' : isRejectedDmcaStatus(selectedTicket.status) ? 'Rejected' : 'Pending'}
+                  </span>
+                </div>
+                <button onClick={() => setSelectedTicket(null)} className="p-1.5 rounded-lg bg-zinc-900 text-zinc-300 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="text-xs space-y-1.5">
+                <div><strong className="text-white">Claimant:</strong> <span className="text-zinc-300">{selectedTicket.fullName} ({selectedTicket.email})</span></div>
+                <div><strong className="text-white">Links:</strong> <span className="text-zinc-300 break-all">{selectedTicket.infringingUrls}</span></div>
+                {selectedTicket.originalWorkUrl && (
+                  <div><strong className="text-white">Original Work:</strong> <span className="text-zinc-300 break-all">{selectedTicket.originalWorkUrl}</span></div>
+                )}
+                <div><strong className="text-white">Reason / Work:</strong> <span className="text-zinc-300"><LinkifiedText text={selectedTicket.workDescription} /></span></div>
+              </div>
+
+              <form onSubmit={(e) => void handleUpdateTicketStatus(e, false)} className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5 text-xs">
+                <div className="flex flex-wrap gap-2 items-center">
+                  <select
+                    value={targetTicketStatus}
+                    onChange={(e) => setTargetTicketStatus(e.target.value as 'pending' | 'completed' | 'rejected')}
+                    className="px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-white"
+                  >
+                    <option value="pending">Hold / Pending</option>
+                    <option value="completed">Resolved (Takedown)</option>
+                    <option value="rejected">Rejected</option>
+                  </select>
+                  <button type="submit" disabled={updatingStatus} className="px-3.5 py-1.5 rounded-lg bg-[#ec4899] text-white font-bold cursor-pointer">
+                    {updatingStatus ? 'Saving...' : 'Update Status'}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  required
+                  placeholder="Resolution reason..."
+                  value={resolutionReasonInput}
+                  onChange={(e) => setResolutionReasonInput(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-white"
+                />
+                {statusFeedback && <p className="text-emerald-400">{statusFeedback}</p>}
+              </form>
+
+              <div className="space-y-2 max-h-48 overflow-y-auto">
+                {loadingTicketMessages ? (
+                  <p className="text-xs text-zinc-500">Loading messages...</p>
+                ) : (
+                  ticketMessages.map((m) => (
+                    <div key={m.id} className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs">
+                      <div className="font-bold text-white">{m.senderName}</div>
+                      <p className="text-zinc-300 mt-0.5 whitespace-pre-wrap"><LinkifiedText text={m.message} /></p>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <form onSubmit={handleSendTicketReply} className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Reply to claimant..."
+                  value={ticketReplyText}
+                  onChange={(e) => setTicketReplyText(e.target.value)}
+                  className="flex-1 px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white"
+                />
+                <button type="submit" disabled={sendingReply || !ticketReplyText.trim()} className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold cursor-pointer">
+                  Reply
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

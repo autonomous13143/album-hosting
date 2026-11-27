@@ -1,0 +1,252 @@
+import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core';
+
+export const users = sqliteTable('users', {
+  id: text('id').primaryKey(),
+  email: text('email').notNull().unique(),
+  username: text('username').notNull().unique(),
+  passwordHash: text('password_hash').notNull(),
+  role: text('role', { enum: ['anonymous', 'user', 'moderator', 'admin'] }).notNull().default('user'),
+  status: text('status', { enum: ['active', 'suspended', 'banned'] }).notNull().default('active'),
+  displayName: text('display_name'),
+  bio: text('bio'),
+  avatarUrl: text('avatar_url'),
+  ipAddress: text('ip_address'), // Internal security audit tracking for admins only (never displayed publicly)
+  lastActiveAt: integer('last_active_at', { mode: 'timestamp' }),
+  bannedAt: integer('banned_at', { mode: 'timestamp' }),
+  banReason: text('ban_reason'),
+  banExpiresAt: integer('ban_expires_at', { mode: 'timestamp' }), // Null for permanent, timestamp for temporary
+  isModHighlighted: integer('is_mod_highlighted').notNull().default(0), // Blue Tick & [✓ MOD]
+  shadowbannedAt: integer('shadowbanned_at', { mode: 'timestamp' }),
+  badges: text('badges'), // JSON array of earned badge strings (Queue Crusher, Eagle Eye, etc.)
+  reviewsCount: integer('reviews_count').notNull().default(0),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+export const posts = sqliteTable('posts', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  title: text('title').notNull(),
+  description: text('description'),
+  linkUrl: text('link_url'),
+  postType: text('post_type', { enum: ['standalone', 'album_entry'] }).notNull().default('standalone'),
+  mediaType: text('media_type', { enum: ['pic', 'vid', 'combined', 'text', 'link'] }).notNull().default('pic'),
+  rating: text('rating', { enum: ['sfw', 'nsfw'] }).notNull().default('sfw'),
+  status: text('status', { enum: ['draft', 'staging', 'pending_review', 'approved', 'restricted', 'rejected'] }).notNull().default('approved'),
+  isAnonymous: integer('is_anonymous').notNull().default(0),
+  guestSessionToken: text('guest_session_token'),
+  rejectionReason: text('rejection_reason'),
+  restrictionNotes: text('restriction_notes'),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull(),
+});
+
+export const albums = sqliteTable('albums', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  title: text('title').notNull(),
+  slug: text('slug').notNull().default(''),
+  description: text('description'),
+  type: text('type', { enum: ['pics_only', 'vids_only', 'combined'] }).notNull().default('combined'),
+  rating: text('rating', { enum: ['sfw', 'nsfw'] }).notNull().default('sfw'),
+  status: text('status', { enum: ['draft', 'staging', 'pending_review', 'approved', 'restricted', 'rejected'] }).notNull().default('approved'),
+  stagingReleaseAt: integer('staging_release_at', { mode: 'timestamp' }), // 2-3 min staging timer
+  visibility: text('visibility', { enum: ['public', 'unlisted'] }).notNull().default('public'),
+  pinHash: text('pin_hash'), // 4-digit PIN hash for private albums
+  coverMediaId: text('cover_media_id'), // Selected image or video poster used as album thumbnail
+  autoDeleteAt: integer('auto_delete_at', { mode: 'timestamp' }), // 24h self-destruct
+  viewCount: integer('view_count').notNull().default(0),
+  likeCount: integer('like_count').notNull().default(0),
+  isAnonymous: integer('is_anonymous').notNull().default(0),
+  guestSessionToken: text('guest_session_token'),
+  ipAddress: text('ip_address'), // Internal security audit tracking for admins only (never displayed publicly)
+  tags: text('tags'), // JSON array of tag strings
+  connectedAlbumIds: text('connected_album_ids'), // JSON array of connected album IDs strictly from our platform
+  isPublic: integer('is_public').notNull().default(1),
+  deletedAt: integer('deleted_at', { mode: 'timestamp' }),
+  deletedBy: text('deleted_by'),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull(),
+});
+
+
+export const albumItems = sqliteTable('album_items', {
+  id: text('id').primaryKey(),
+  albumId: text('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
+  postId: text('post_id').notNull().references(() => posts.id, { onDelete: 'cascade' }),
+  displayOrder: integer('display_order').notNull().default(0),
+});
+
+export const mediaAssets = sqliteTable('media_assets', {
+  id: text('id').primaryKey(),
+  postId: text('post_id').references(() => posts.id, { onDelete: 'cascade' }),
+  albumId: text('album_id').references(() => albums.id, { onDelete: 'cascade' }),
+  uploaderId: text('uploader_id').references(() => users.id, { onDelete: 'set null' }),
+  uploadSessionHash: text('upload_session_hash'),
+  mediaType: text('media_type', { enum: ['image', 'video'] }).notNull(),
+  filePath: text('file_path').notNull(),
+  originalName: text('original_name').notNull(),
+  formattedName: text('formatted_name'), // e.g. sunset-beach_01.jpg
+  mimeType: text('mime_type').notNull(),
+  fileSize: integer('file_size').notNull(),
+  width: integer('width'),
+  height: integer('height'),
+  duration: integer('duration'), // seconds for video
+  posterPath: text('poster_path'), // video thumbnail frame
+  exifStripped: integer('exif_stripped').notNull().default(1), // GPS/metadata cleaned
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+export const tags = sqliteTable('tags', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull().unique(),
+  slug: text('slug').notNull().unique(),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+export const postTags = sqliteTable('post_tags', {
+  id: text('id').primaryKey(),
+  postId: text('post_id').notNull().references(() => posts.id, { onDelete: 'cascade' }),
+  tagId: text('tag_id').notNull().references(() => tags.id, { onDelete: 'cascade' }),
+});
+
+export const reports = sqliteTable('reports', {
+  id: text('id').primaryKey(),
+  entityId: text('entity_id').notNull(),
+  entityType: text('entity_type', { enum: ['post', 'album'] }).notNull(),
+  category: text('category').notNull().default('other'),
+  reason: text('reason').notNull(),
+  severity: text('severity', { enum: ['low', 'medium', 'high', 'critical'] }).notNull().default('medium'),
+  status: text('status', { enum: ['pending', 'resolved', 'dismissed'] }).notNull().default('pending'),
+  reporterId: text('reporter_id'),
+  reporterIp: text('reporter_ip'),
+  handledBy: text('handled_by'),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+export const moderationLogs = sqliteTable('moderation_logs', {
+  id: text('id').primaryKey(),
+  entityId: text('entity_id').notNull(),
+  entityType: text('entity_type', { enum: ['post', 'album', 'media'] }).notNull(),
+  moderatorId: text('moderator_id').notNull().references(() => users.id),
+  action: text('action', { enum: ['approve', 'reject', 'restrict', 'restore', 'delete'] }).notNull(),
+  reason: text('reason'),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+// DMCA Takedown & Ticket Engine
+export const dmcaTickets = sqliteTable('dmca_tickets', {
+  id: text('id').primaryKey(),
+  token: text('token').notNull().unique(), // e.g. DMCA-2026-X8K9M
+  fullName: text('full_name').notNull(),
+  email: text('email').notNull(),
+  workDescription: text('work_description').notNull(),
+  originalWorkUrl: text('original_work_url').notNull(),
+  infringingUrls: text('infringing_urls').notNull(), // JSON array of target urls
+  targetAlbumId: text('target_album_id').references(() => albums.id, { onDelete: 'set null' }),
+  swornPerjuryAffirmed: integer('sworn_perjury_affirmed').notNull().default(1),
+  signature: text('signature').notNull(),
+  status: text('status', {
+    enum: [
+      'pending',
+      'completed',
+      'rejected',
+      'received',
+      'frozen',
+      'in_review',
+      'takedown_complete',
+      'counter_notice_pending',
+      'closed',
+    ],
+  }).notNull().default('pending'),
+  resolutionReason: text('resolution_reason'),
+  handledBy: text('handled_by'),
+  slaDueAt: integer('sla_due_at', { mode: 'timestamp' }).notNull(), // 24h SLA
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull(),
+});
+
+export const dmcaMessages = sqliteTable('dmca_messages', {
+  id: text('id').primaryKey(),
+  ticketId: text('ticket_id').notNull().references(() => dmcaTickets.id, { onDelete: 'cascade' }),
+  senderType: text('sender_type', { enum: ['complainant', 'staff'] }).notNull(),
+  senderName: text('sender_name').notNull(),
+  message: text('message').notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+// Session/IP Debounced Engagement Trackers
+export const views = sqliteTable('views', {
+  id: text('id').primaryKey(),
+  albumId: text('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
+  sessionHash: text('session_hash').notNull(), // salted SHA-256 for 30m debounce
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+export const likes = sqliteTable('likes', {
+  id: text('id').primaryKey(),
+  albumId: text('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
+  userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
+  sessionHash: text('session_hash'), // for guest upvotes
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+export const savedAlbums = sqliteTable('saved_albums', {
+  id: text('id').primaryKey(),
+  albumId: text('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+// Community Album Comments
+export const comments = sqliteTable('comments', {
+  id: text('id').primaryKey(),
+  albumId: text('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
+  userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+  authorName: text('author_name').notNull(),
+  content: text('content').notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+// Real-Time Community & Staff Moderation Chat
+export const chatMessages = sqliteTable('chat_messages', {
+  id: text('id').primaryKey(),
+  channel: text('channel', { enum: ['community', 'mod_staff', 'support'] }).notNull().default('community'),
+  senderId: text('sender_id').references(() => users.id, { onDelete: 'set null' }),
+  senderUsername: text('sender_username').notNull(),
+  senderRole: text('sender_role').notNull().default('user'),
+  message: text('message').notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+export const siteAnnouncements = sqliteTable('site_announcements', {
+  id: text('id').primaryKey(),
+  message: text('message').notNull(),
+  albumId: text('album_id').references(() => albums.id, { onDelete: 'set null' }),
+  imageUrls: text('image_urls'),
+  isActive: integer('is_active').notNull().default(1),
+  updatedBy: text('updated_by'),
+  updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull(),
+});
+
+export type User = typeof users.$inferSelect;
+export type NewUser = typeof users.$inferInsert;
+
+export type Post = typeof posts.$inferSelect;
+export type NewPost = typeof posts.$inferInsert;
+export type Album = typeof albums.$inferSelect;
+export type NewAlbum = typeof albums.$inferInsert;
+export type MediaAsset = typeof mediaAssets.$inferSelect;
+export type NewMediaAsset = typeof mediaAssets.$inferInsert;
+export type Tag = typeof tags.$inferSelect;
+export type Report = typeof reports.$inferSelect;
+export type ModerationLog = typeof moderationLogs.$inferSelect;
+export type DmcaTicket = typeof dmcaTickets.$inferSelect;
+export type NewDmcaTicket = typeof dmcaTickets.$inferInsert;
+export type DmcaMessage = typeof dmcaMessages.$inferSelect;
+export type NewDmcaMessage = typeof dmcaMessages.$inferInsert;
+export type View = typeof views.$inferSelect;
+export type Like = typeof likes.$inferSelect;
+export type Comment = typeof comments.$inferSelect;
+export type ChatMessage = typeof chatMessages.$inferSelect;
+
+

@@ -1,0 +1,339 @@
+import { NextResponse } from 'next/server';
+import { db, ensureDbInitialized } from '@/db';
+import { reports, albums, moderationLogs, mediaAssets, users } from '@/db/schema';
+import { eq, desc, and, or, inArray, lte } from 'drizzle-orm';
+import { getCurrentUser, canModerate, isAdmin, getClientIp } from '@/lib/auth';
+import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { invalidateCachePrefix } from '@/lib/cache';
+import crypto from 'crypto';
+
+export const VALID_REPORT_CATEGORIES = [
+  'underage',
+  'non_consensual',
+  'spam',
+  'marketing',
+  'other',
+] as const;
+
+export type ReportCategory = (typeof VALID_REPORT_CATEGORIES)[number];
+
+export async function POST(request: Request) {
+  try {
+    const rateCheck = checkRateLimit(request, 'api');
+    if (!rateCheck.success) {
+      return createRateLimitResponse(rateCheck);
+    }
+
+    await ensureDbInitialized();
+    const body = await request.json();
+    const { entityId, entityType = 'album', category, reason } = body;
+
+    if (!entityId || !category || !VALID_REPORT_CATEGORIES.includes(category)) {
+      return NextResponse.json(
+        {
+          error:
+            'Invalid report submission. A valid target entity and category (underage, non_consensual, spam, marketing, other) are required.',
+        },
+        { status: 400 }
+      );
+    }
+
+    const currentUser = await getCurrentUser();
+    const clientIp = getClientIp(request);
+
+    // Prevent duplicate pending reports from the same user or IP for the same entity
+    const duplicateCheck = await db
+      .select({ id: reports.id })
+      .from(reports)
+      .where(
+        and(
+          eq(reports.entityId, entityId),
+          eq(reports.status, 'pending'),
+          currentUser
+            ? or(eq(reports.reporterId, currentUser.userId), eq(reports.reporterIp, clientIp))
+            : eq(reports.reporterIp, clientIp)
+        )
+      )
+      .limit(1);
+
+    if (duplicateCheck.length > 0) {
+      return NextResponse.json(
+        { error: 'You have already reported this item. Our moderation team is reviewing it.' },
+        { status: 409 }
+      );
+    }
+
+    // Map category to triage severity
+    let severity: 'low' | 'medium' | 'high' | 'critical' = 'medium';
+    if (category === 'underage') {
+      severity = 'critical';
+    } else if (category === 'non_consensual') {
+      severity = 'high';
+    }
+
+    const finalReason = reason && typeof reason === 'string' && reason.trim()
+      ? reason.trim().slice(0, 1000)
+      : `Reported under category: ${category}`;
+
+    const reportId = crypto.randomUUID();
+    const now = new Date();
+
+    await db.insert(reports).values({
+      id: reportId,
+      entityId,
+      entityType: entityType as 'album' | 'post',
+      category,
+      reason: finalReason,
+      severity,
+      status: 'pending',
+      reporterId: currentUser?.userId || null,
+      reporterIp: clientIp,
+      createdAt: now,
+    });
+
+    return NextResponse.json({
+      success: true,
+      message:
+        'Report successfully submitted to our moderation team. Critical violations are prioritized immediately.',
+    });
+  } catch (error) {
+    console.error('Submit community report error:', error);
+    return NextResponse.json({ error: 'Failed to submit report.' }, { status: 500 });
+  }
+}
+
+let lastReportsPruneAt = 0;
+
+export async function GET(request: Request) {
+  try {
+    await ensureDbInitialized();
+    const currentUser = await getCurrentUser();
+
+    if (!currentUser || !canModerate(currentUser)) {
+      return NextResponse.json(
+        { error: 'Access restricted to moderators and administrators.' },
+        { status: 403 }
+      );
+    }
+
+    // Auto-delete resolved & dismissed reports older than 30 days (throttled hourly)
+    if (Date.now() - lastReportsPruneAt > 60 * 60 * 1000) {
+      lastReportsPruneAt = Date.now();
+      const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      await db
+        .delete(reports)
+        .where(
+          and(
+            inArray(reports.status, ['resolved', 'dismissed']),
+            lte(reports.createdAt, cutoff)
+          )
+        )
+        .catch(() => {});
+    }
+
+    const { searchParams } = new URL(request.url);
+    const filterStatus = searchParams.get('status'); // 'pending' | 'resolved' | 'dismissed'
+    const isAdminUser = isAdmin(currentUser);
+
+    let query = db.select().from(reports).$dynamic();
+    if (!isAdminUser) {
+      // Moderators only see pending reports (resolved/dismissed are hidden from general mod view)
+      query = query.where(eq(reports.status, 'pending'));
+    } else if (filterStatus && ['pending', 'resolved', 'dismissed'].includes(filterStatus)) {
+      query = query.where(eq(reports.status, filterStatus as 'pending' | 'resolved' | 'dismissed'));
+    }
+
+    const reportList = await query.orderBy(desc(reports.createdAt)).limit(200);
+
+    // Group multiple reports on the same (entityId, status) so an album reported N times shows once with reportCount: N
+    const groupedMap = new Map<string, (typeof reportList)[number] & { reportCount: number }>();
+    for (const rep of reportList) {
+      const groupKey = `${rep.entityId}:${rep.status}`;
+      const existing = groupedMap.get(groupKey);
+      if (existing) {
+        existing.reportCount += 1;
+      } else {
+        groupedMap.set(groupKey, { ...rep, reportCount: 1 });
+      }
+    }
+    const deduplicatedList = Array.from(groupedMap.values());
+
+    const enrichedReports = (
+      await Promise.all(
+        deduplicatedList.map(async (rep) => {
+          let albumInfo: {
+            id: string;
+            title: string;
+            slug: string;
+            type: string;
+            status: string;
+            visibility: string;
+            pinHash: string | null;
+            userId: string;
+            viewCount: number;
+            authorUsername: string;
+            mediaCount: number;
+            media: Array<{ id: string; mediaType: string; filePath: string; posterPath: string | null }>;
+          } | null = null;
+          if (rep.entityType === 'album') {
+            const matched = await db
+              .select({
+                id: albums.id,
+                title: albums.title,
+                slug: albums.slug,
+                type: albums.type,
+                status: albums.status,
+                visibility: albums.visibility,
+                pinHash: albums.pinHash,
+                userId: albums.userId,
+                viewCount: albums.viewCount,
+                authorUsername: users.username,
+              })
+              .from(albums)
+              .leftJoin(users, eq(albums.userId, users.id))
+              .where(eq(albums.id, rep.entityId))
+              .limit(1);
+            if (matched.length > 0) {
+              const found = matched[0];
+              // Strictly hide private (unlisted) and PIN-protected albums from non-admin moderators
+              if (!isAdminUser && (found.visibility !== 'public' || Boolean(found.pinHash))) {
+                return null;
+              }
+              const albumMedia = await db
+                .select({
+                  id: mediaAssets.id,
+                  mediaType: mediaAssets.mediaType,
+                  filePath: mediaAssets.filePath,
+                  posterPath: mediaAssets.posterPath,
+                })
+                .from(mediaAssets)
+                .where(eq(mediaAssets.albumId, rep.entityId))
+                .limit(20);
+              albumInfo = {
+                ...found,
+                pinHash: null,
+                authorUsername: found.authorUsername || 'anonymous',
+                mediaCount: albumMedia.length,
+                media: albumMedia,
+              };
+            }
+          }
+          return {
+            ...rep,
+            album: albumInfo,
+          };
+        })
+      )
+    ).filter((r) => r !== null);
+
+    return NextResponse.json({
+      reports: enrichedReports,
+    });
+  } catch (error) {
+    console.error('Fetch community reports error:', error);
+    return NextResponse.json({ error: 'Failed to retrieve reports.' }, { status: 500 });
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    await ensureDbInitialized();
+    const currentUser = await getCurrentUser();
+
+    if (!currentUser || !canModerate(currentUser)) {
+      return NextResponse.json(
+        { error: 'Access restricted to moderators and administrators.' },
+        { status: 403 }
+      );
+    }
+
+    const body = await request.json();
+    const { reportId, status, restrictAlbum, actionNotes } = body;
+
+    if (!reportId || !['pending', 'resolved', 'dismissed'].includes(status)) {
+      return NextResponse.json(
+        { error: 'reportId and valid status (pending, resolved, dismissed) are required.' },
+        { status: 400 }
+      );
+    }
+
+    const existingList = await db.select().from(reports).where(eq(reports.id, reportId)).limit(1);
+    if (existingList.length === 0) {
+      return NextResponse.json({ error: 'Report not found.' }, { status: 404 });
+    }
+
+    const report = existingList[0];
+    const now = new Date();
+
+    await db
+      .update(reports)
+      .set({
+        status: status as 'pending' | 'resolved' | 'dismissed',
+        handledBy: currentUser.userId,
+      })
+      .where(
+        status === 'pending'
+          ? eq(reports.id, reportId)
+          : and(eq(reports.entityId, report.entityId), eq(reports.status, 'pending'))
+      );
+
+    // Optional 1-click album freeze upon report resolution
+    if (restrictAlbum && report.entityType === 'album') {
+      await db
+        .update(albums)
+        .set({ status: 'restricted', updatedAt: now })
+        .where(eq(albums.id, report.entityId));
+      invalidateCachePrefix('albums:');
+      invalidateCachePrefix('reels:');
+
+      await db.insert(moderationLogs).values({
+        id: crypto.randomUUID(),
+        entityId: report.entityId,
+        entityType: 'album',
+        moderatorId: currentUser.userId,
+        action: 'restrict',
+        reason: `Community Report Enforcement (${report.category}): ${actionNotes || report.reason}`,
+        createdAt: now,
+      });
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: `Report status marked as ${status}.`,
+    });
+  } catch (error) {
+    console.error('Update report error:', error);
+    return NextResponse.json({ error: 'Failed to update report status.' }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    await ensureDbInitialized();
+    const currentUser = await getCurrentUser();
+
+    if (!currentUser || !canModerate(currentUser)) {
+      return NextResponse.json(
+        { error: 'Access restricted to moderators and administrators.' },
+        { status: 403 }
+      );
+    }
+
+    const { searchParams } = new URL(request.url);
+    const reportId = searchParams.get('id');
+
+    if (!reportId) {
+      return NextResponse.json({ error: 'Report ID is required.' }, { status: 400 });
+    }
+
+    await db.delete(reports).where(eq(reports.id, reportId));
+
+    return NextResponse.json({
+      success: true,
+      message: 'Report deleted successfully.',
+    });
+  } catch (error) {
+    console.error('Delete report error:', error);
+    return NextResponse.json({ error: 'Failed to delete report.' }, { status: 500 });
+  }
+}
