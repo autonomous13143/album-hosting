@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Megaphone, X, ExternalLink } from 'lucide-react';
 import LinkifiedText from '@/components/LinkifiedText';
+import { fetchJsonCached } from '@/lib/client-cache';
 
 interface AnnouncementData {
   id: string;
@@ -22,8 +23,7 @@ export default function AnnouncementBanner() {
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
-    fetch('/api/announcement')
-      .then((res) => res.json())
+    fetchJsonCached<{ announcement?: AnnouncementData | null }>('/api/announcement', 20_000)
       .then((data) => {
         if (data.announcement) {
           const dismissedKey = `announcement_dismissed_${data.announcement.updatedAt}`;

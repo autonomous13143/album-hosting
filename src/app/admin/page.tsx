@@ -108,6 +108,8 @@ export default function AdminDashboardPage() {
   const [uploadingAnnouncementImg, setUploadingAnnouncementImg] = useState(false);
   const [disableDownloads, setDisableDownloads] = useState(false);
   const [blockCapture, setBlockCapture] = useState(false);
+  const [blockPublicUploads, setBlockPublicUploads] = useState(false);
+  const [showAds, setShowAds] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
   useEffect(() => {
@@ -116,11 +118,16 @@ export default function AdminDashboardPage() {
       .then((d) => {
         setDisableDownloads(Boolean(d.disableDownloads));
         setBlockCapture(Boolean(d.blockCapture));
+        setBlockPublicUploads(Boolean(d.blockPublicUploads));
+        setShowAds(Boolean(d.showAds));
       })
       .catch(() => {});
   }, []);
 
-  const handleToggleSetting = async (key: 'disableDownloads' | 'blockCapture', nextVal: boolean) => {
+  const handleToggleSetting = async (
+    key: 'disableDownloads' | 'blockCapture' | 'blockPublicUploads' | 'showAds',
+    nextVal: boolean
+  ) => {
     setSavingSettings(true);
     try {
       const res = await fetch('/api/settings', {
@@ -132,6 +139,8 @@ export default function AdminDashboardPage() {
       if (res.ok) {
         setDisableDownloads(Boolean(data.disableDownloads));
         setBlockCapture(Boolean(data.blockCapture));
+        setBlockPublicUploads(Boolean(data.blockPublicUploads));
+        setShowAds(Boolean(data.showAds));
         setActionNotice('Site protection settings updated.');
       }
     } finally {
@@ -444,7 +453,7 @@ export default function AdminDashboardPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#08090d] text-zinc-100">
+    <div className="min-h-screen bg-[#08090d] text-zinc-100 overflow-x-hidden">
       {/* Top Header Bar */}
       <header className="sticky top-0 z-40 bg-[#08090d]/95 backdrop-blur-md border-b border-zinc-800 px-4 py-3">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
@@ -492,7 +501,7 @@ export default function AdminDashboardPage() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
+      <main className="max-w-7xl mx-auto px-4 py-6 space-y-6 animate-fade-in">
         {/* Notice alert */}
         {actionNotice && (
           <div className="p-3.5 rounded-2xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-200 text-xs flex items-center justify-between gap-3">
@@ -1283,6 +1292,48 @@ export default function AdminDashboardPage() {
                     }`}
                   >
                     {blockCapture ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="font-bold text-white">Block Public Uploads (Users &amp; Guests)</div>
+                    <p className="text-[11px] text-zinc-400">
+                      Pauses album &amp; media uploads for guests and regular users while keeping moderators and admins enabled.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingSettings}
+                    onClick={() => void handleToggleSetting('blockPublicUploads', !blockPublicUploads)}
+                    className={`shrink-0 px-4 py-1.5 rounded-full font-bold text-xs transition-colors cursor-pointer ${
+                      blockPublicUploads
+                        ? 'bg-[#ec4899] text-white'
+                        : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                    }`}
+                  >
+                    {blockPublicUploads ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="font-bold text-white">Show Ad Containers Site-Wide</div>
+                    <p className="text-[11px] text-zinc-400">
+                      Keep OFF during early growth months for clean UX; turn ON when ready to display page ad slots.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingSettings}
+                    onClick={() => void handleToggleSetting('showAds', !showAds)}
+                    className={`shrink-0 px-4 py-1.5 rounded-full font-bold text-xs transition-colors cursor-pointer ${
+                      showAds
+                        ? 'bg-[#ec4899] text-white'
+                        : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                    }`}
+                  >
+                    {showAds ? 'ON' : 'OFF'}
                   </button>
                 </div>
               </div>

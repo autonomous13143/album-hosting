@@ -12,7 +12,7 @@ interface LegalFooterProps {
 
 export default function LegalFooter({ discreetMode, onToggleDiscreetMode }: LegalFooterProps) {
   return (
-    <footer className="mt-auto border-t border-zinc-800/80 bg-[#0a0a0d] text-zinc-300 pt-12 pb-24 md:pb-10 transition-colors">
+    <footer className="mt-auto border-t border-zinc-800/80 bg-[#0a0a0d] text-zinc-300 pt-12 pb-28 md:pb-10 transition-colors">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
         {/* Top Grid: Brand & Navigation */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-6 md:gap-8">

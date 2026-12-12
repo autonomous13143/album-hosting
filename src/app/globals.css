@@ -94,14 +94,14 @@ html.light footer {
   border-top-color: #e2e8f0 !important;
 }
 
-/* Secondary panel surfaces turned light slate */
-html.light [class*="bg-zinc-900"] {
+/* Secondary panel surfaces turned light slate (exempt lightbox chrome) */
+html.light [class*="bg-zinc-900"]:not([data-lightbox="true"] *) {
   background-color: #f1f5f9 !important;
   border-color: #e2e8f0 !important;
 }
 
-html.light [class*="bg-zinc-850"],
-html.light [class*="bg-zinc-800"] {
+html.light [class*="bg-zinc-850"]:not([data-lightbox="true"] *),
+html.light [class*="bg-zinc-800"]:not([data-lightbox="true"] *) {
   background-color: #e2e8f0 !important;
   border-color: #cbd5e1 !important;
   color: #0f172a !important;
@@ -133,65 +133,39 @@ html.midnight [class*="bg-zinc-900"] {
   border-color: #1e3a5f !important;
 }
 
-/* ========================================================================= */
-/* Theme 4: Velvet Plum (Deep Berry Dark)                                    */
-/* ========================================================================= */
-html.velvet {
-  --background: #120714;
-  --foreground: #f5e8f7;
-  color-scheme: dark;
-}
-html.velvet body {
-  background-color: #120714 !important;
-  color: #f5e8f7 !important;
-}
-html.velvet [class*="bg-[#08090d]"],
-html.velvet [class*="bg-[#0a0a0d]"],
-html.velvet header,
-html.velvet footer {
-  background-color: #120714 !important;
-  border-color: #3b1d45 !important;
-}
-html.velvet [class*="bg-[#121216]"],
-html.velvet [class*="bg-zinc-950"],
-html.velvet [class*="bg-zinc-900"] {
-  background-color: #1d0f21 !important;
-  border-color: #4a2357 !important;
-}
-
 /* Borders */
-html.light [class*="border-zinc-"] {
+html.light [class*="border-zinc-"]:not([data-lightbox="true"] *) {
   border-color: #e2e8f0 !important;
 }
 
 /* Text typography */
-html.light .text-white {
+html.light .text-white:not([data-lightbox="true"] *) {
   color: #0f172a !important;
 }
 
-html.light .text-white\/90,
-html.light .text-white\/80 {
+html.light .text-white\/90:not([data-lightbox="true"] *),
+html.light .text-white\/80:not([data-lightbox="true"] *) {
   color: #1e293b !important;
 }
 
-html.light .text-white\/70,
-html.light .text-white\/60,
-html.light .text-white\/50 {
+html.light .text-white\/70:not([data-lightbox="true"] *),
+html.light .text-white\/60:not([data-lightbox="true"] *),
+html.light .text-white\/50:not([data-lightbox="true"] *) {
   color: #475569 !important;
 }
 
-html.light .text-zinc-100,
-html.light .text-zinc-200 {
+html.light .text-zinc-100:not([data-lightbox="true"] *),
+html.light .text-zinc-200:not([data-lightbox="true"] *) {
   color: #1e293b !important;
 }
 
-html.light .text-zinc-300,
-html.light .text-zinc-400 {
+html.light .text-zinc-300:not([data-lightbox="true"] *),
+html.light .text-zinc-400:not([data-lightbox="true"] *) {
   color: #334155 !important;
 }
 
-html.light .text-zinc-500,
-html.light .text-zinc-600 {
+html.light .text-zinc-500:not([data-lightbox="true"] *),
+html.light .text-zinc-600:not([data-lightbox="true"] *) {
   color: #64748b !important;
 }
 
@@ -262,6 +236,15 @@ html.light textarea {
   border-color: #cbd5e1 !important;
 }
 
+/* Subtle translucent pills/surfaces outside media thumbnails in light mode */
+html.light :not(.aspect-\[3\/4\]) > [class*="bg-white/\[0.05\]"],
+html.light [class*="bg-white/\[0.05\]"]:not(.aspect-\[3\/4\] *):not([data-lightbox-chrome="true"] *) {
+  background-color: rgba(15, 23, 42, 0.04) !important;
+}
+html.light [class*="border-white/10"]:not(.aspect-\[3\/4\] *):not([data-lightbox-chrome="true"] *) {
+  border-color: rgba(15, 23, 42, 0.14) !important;
+}
+
 html.light input::placeholder,
 html.light textarea::placeholder {
   color: #64748b !important;
@@ -278,11 +261,11 @@ html.light select option:checked {
   color: #ffffff !important;
   background-color: #6d28d9 !important;
 }
-html.light [class*="hover:text-white"]:hover:not([class*="bg-violet-"]):not([class*="bg-pink-"]):not([class*="bg-red-"]) {
+html.light [class*="hover:text-white"]:hover:not([class*="bg-violet-"]):not([class*="bg-pink-"]):not([class*="bg-red-"]):not([data-lightbox="true"] *) {
   color: #1e293b !important;
 }
-html.light [class*="hover:bg-zinc-800"]:hover,
-html.light [class*="hover:bg-zinc-900"]:hover {
+html.light [class*="hover:bg-zinc-800"]:hover:not([data-lightbox="true"] *),
+html.light [class*="hover:bg-zinc-900"]:hover:not([data-lightbox="true"] *) {
   background-color: #e2e8f0 !important;
 }
 
@@ -375,4 +358,55 @@ html.light ::-webkit-scrollbar-thumb {
 
 html.light ::-webkit-scrollbar-thumb:hover {
   background: #ec4899;
+}
+
+/* ========================================================================= */
+/* Modern Micro-Animations & Skeleton Shimmer                                */
+/* ========================================================================= */
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes scaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.animate-fade-in {
+  animation: fadeInUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-scale-in {
+  animation: scaleIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.04) 25%, rgba(255, 255, 255, 0.09) 50%, rgba(255, 255, 255, 0.04) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite linear;
+}
+
+html.light .skeleton-shimmer {
+  background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+  background-size: 200% 100%;
 }

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
+import { fetchJsonCached } from '@/lib/client-cache';
 
 export default function CaptureGuard() {
   const [enabled, setEnabled] = useState(false);
@@ -10,8 +11,7 @@ export default function CaptureGuard() {
   useEffect(() => {
     let active = true;
     const loadSettings = () => {
-      fetch('/api/settings')
-        .then((r) => r.json())
+      fetchJsonCached<{ blockCapture?: boolean }>('/api/settings', 20_000)
         .then((d) => {
           if (active) setEnabled(Boolean(d.blockCapture));
         })

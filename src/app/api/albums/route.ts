@@ -19,6 +19,7 @@ import {
 } from '@/lib/storage';
 import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
 import { getCached, setCached } from '@/lib/cache';
+import { getSiteSettings } from '@/lib/site-settings';
 import crypto from 'crypto';
 import { cookies } from 'next/headers';
 import { collectAlbumFiles, removeFiles } from '@/lib/purge';
@@ -46,12 +47,16 @@ export async function GET(request: Request) {
     const parsedLimit = rawLimit ? parseInt(rawLimit, 10) : (section ? 8 : 30);
     const limit = Math.min(Math.max(1, isNaN(parsedLimit) ? 30 : parsedLimit), 100);
 
-    const cacheKey = !user && !isMine && !isSaved ? `albums:${searchParams.toString()}` : null;
+    const cacheKey = !canModerate(user) && !isMine && !isSaved
+      ? `albums:${user ? user.userId : 'anon'}:${searchParams.toString()}`
+      : null;
     if (cacheKey) {
       const cachedPayload = getCached<Record<string, unknown>>(cacheKey);
       if (cachedPayload) {
         return NextResponse.json(cachedPayload, {
-          headers: { 'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=60' },
+          headers: {
+            'Cache-Control': !user ? 'public, s-maxage=15, stale-while-revalidate=60' : 'private, no-store',
+          },
         });
       }
     }
@@ -188,7 +193,17 @@ export async function GET(request: Request) {
 
     const rawPage = searchParams.get('page');
     const page = rawPage ? Math.min(Math.max(1, parseInt(rawPage, 10) || 1), 1000) : 1;
-    const offset = (page - 1) * limit;
+    const rawFirstLimit = searchParams.get('firstPageLimit');
+    const rawNextLimit = searchParams.get('nextPageLimit');
+    const parsedFirstLimit = rawFirstLimit ? parseInt(rawFirstLimit, 10) : NaN;
+    const parsedNextLimit = rawNextLimit ? parseInt(rawNextLimit, 10) : NaN;
+    const firstPageLimit = Number.isFinite(parsedFirstLimit) && parsedFirstLimit > 0 ? Math.min(parsedFirstLimit, 100) : null;
+    const nextPageLimit = Number.isFinite(parsedNextLimit) && parsedNextLimit > 0 ? Math.min(parsedNextLimit, 100) : null;
+
+    const offset =
+      page > 1 && firstPageLimit !== null
+        ? firstPageLimit + (page - 2) * limit
+        : (page - 1) * limit;
 
     const totalRes = await db
       .select({ count: count() })
@@ -196,7 +211,12 @@ export async function GET(request: Request) {
       .innerJoin(users, eq(albums.userId, users.id))
       .where(conditions.length > 0 ? and(...conditions) : undefined);
     const totalCount = totalRes[0]?.count || 0;
-    const totalPages = Math.max(1, Math.ceil(totalCount / limit));
+    const page1Size = firstPageLimit ?? limit;
+    const laterPageSize = page === 1 && nextPageLimit !== null ? nextPageLimit : limit;
+    const totalPages =
+      totalCount <= page1Size
+        ? 1
+        : 1 + Math.ceil((totalCount - page1Size) / laterPageSize);
 
     const albumList = await db
       .select({
@@ -246,7 +266,7 @@ export async function GET(request: Request) {
       : [];
     const savedAlbumIds = new Set(savedRows.map((row) => row.albumId));
     type PostSnippet = { id: string; title: string; mediaType: 'pic' | 'vid' | 'combined' | 'text' | 'link' };
-    type MediaAssetRow = Pick<typeof mediaAssets.$inferSelect, 'id' | 'postId' | 'mediaType' | 'filePath' | 'posterPath' | 'originalName' | 'formattedName' | 'mimeType' | 'fileSize' | 'width' | 'height' | 'duration' | 'exifStripped' | 'createdAt'>;
+    type MediaAssetRow = Pick<typeof mediaAssets.$inferSelect, 'id' | 'postId' | 'mediaType' | 'sourceType' | 'filePath' | 'posterPath' | 'originalName' | 'formattedName' | 'mimeType' | 'fileSize' | 'width' | 'height' | 'duration' | 'exifStripped' | 'createdAt'>;
     let items: { albumId: string; post: PostSnippet; media: MediaAssetRow[] }[] = [];
 
     if (albumIds.length > 0) {
@@ -262,7 +282,13 @@ export async function GET(request: Request) {
         })
         .from(albumItems)
         .innerJoin(posts, eq(albumItems.postId, posts.id))
-        .where(inArray(albumItems.albumId, albumIds))
+        .where(
+          and(
+            inArray(albumItems.albumId, albumIds),
+            ne(posts.status, 'restricted'),
+            ne(posts.status, 'rejected')
+          )
+        )
         .orderBy(albumItems.displayOrder);
 
       const postIds = dbItems.map((i) => i.post.id);
@@ -270,6 +296,7 @@ export async function GET(request: Request) {
       if (postIds.length > 0) {
         media = await db.select({
           id: mediaAssets.id, postId: mediaAssets.postId, mediaType: mediaAssets.mediaType,
+          sourceType: mediaAssets.sourceType,
           filePath: mediaAssets.filePath, posterPath: mediaAssets.posterPath,
           originalName: mediaAssets.originalName, formattedName: mediaAssets.formattedName,
           mimeType: mediaAssets.mimeType, fileSize: mediaAssets.fileSize, width: mediaAssets.width,
@@ -388,6 +415,16 @@ export async function POST(request: Request) {
 
     await ensureDbInitialized();
     const user = await getCurrentUser();
+
+    if (!canModerate(user)) {
+      const settings = await getSiteSettings();
+      if (settings.blockPublicUploads) {
+        return NextResponse.json(
+          { error: 'Public uploads are currently paused by the site administrator.' },
+          { status: 403 }
+        );
+      }
+    }
 
     const body = await request.json();
     const {

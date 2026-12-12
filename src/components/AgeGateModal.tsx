@@ -6,7 +6,6 @@ import { ShieldAlert, AlertTriangle, ExternalLink } from 'lucide-react';
 
 export default function AgeGateModal() {
   const [isOpen, setIsOpen] = useState(false);
-  const [showWelcome, setShowWelcome] = useState(false);
 
   useEffect(() => {
     const verified = localStorage.getItem('albumhosting_18_verified');
@@ -18,37 +17,17 @@ export default function AgeGateModal() {
   const handleAgree = () => {
     localStorage.setItem('albumhosting_18_verified', 'true');
     setIsOpen(false);
-    setShowWelcome(true);
   };
 
   const handleExit = () => {
     window.location.href = 'https://www.google.com';
   };
 
-  if (!isOpen && !showWelcome) return null;
-
-  if (showWelcome) {
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
-        <div className="w-full max-w-sm rounded-2xl bg-[#121216]/95 border border-white/15 p-6 text-center shadow-2xl space-y-4">
-          <p className="text-sm font-bold text-white leading-relaxed">
-            post degrade expose have fun with desi girls enjoy!!!
-          </p>
-          <button
-            type="button"
-            onClick={() => setShowWelcome(false)}
-            className="w-full py-2.5 px-5 rounded-xl bg-[#ec4899] hover:bg-pink-500 text-white font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
-          >
-            OK
-          </button>
-        </div>
-      </div>
-    );
-  }
+  if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/95 backdrop-blur-2xl">
-      <div className="w-full max-w-lg rounded-xl bg-[#0d0f17] border border-zinc-800 p-6 sm:p-8 text-center relative overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-2xl animate-fade-in">
+      <div className="w-full max-w-lg rounded-2xl bg-[#0d0f17] border border-zinc-800 p-6 sm:p-8 text-center relative overflow-hidden shadow-2xl animate-scale-in">
         {/* Logo & 18+ Badge */}
         <div className="flex flex-col items-center gap-3 relative z-10">
           <div className="relative">
@@ -66,7 +45,7 @@ export default function AgeGateModal() {
 
           <div className="flex items-center gap-1.5 mt-2">
             <span className="text-2xl font-black tracking-tight text-white">
-              Album<span className="text-violet-500">Hosting</span>
+              Album<span className="text-[#ec4899]">Hosting</span>
             </span>
           </div>
 
@@ -82,7 +61,7 @@ export default function AgeGateModal() {
             This website is an adult entertainment platform containing sexually explicit media. It is intended strictly for consenting adults of legal age.
           </p>
           <p className="text-xs text-zinc-400">
-            By clicking <strong className="text-violet-400">Enter Album Hosting</strong>, you certify that you are at least 18 years old (or the age of majority in your jurisdiction), consent to viewing adult media, and agree to our Terms of Service and 18 U.S.C. § 2257 compliance statement.
+            By clicking <strong className="text-pink-400">Enter Album Hosting</strong>, you certify that you are at least 18 years old (or the age of majority in your jurisdiction), consent to viewing adult media, and agree to our Terms of Service and 18 U.S.C. § 2257 compliance statement.
           </p>
         </div>
 
@@ -90,7 +69,7 @@ export default function AgeGateModal() {
         <div className="mt-7 flex flex-col sm:flex-row items-center gap-3 relative z-10">
           <button
             onClick={handleAgree}
-            className="w-full py-3 px-6 rounded-lg bg-violet-600 hover:bg-violet-700 text-white font-bold text-sm transition-colors border border-violet-500/40 cursor-pointer"
+            className="w-full py-3 px-6 rounded-xl bg-[#ec4899] hover:bg-pink-500 text-white font-bold text-sm transition-all active:scale-95 shadow-lg shadow-pink-500/20 cursor-pointer"
           >
             I Am 18 or Older (Enter Site)
           </button>

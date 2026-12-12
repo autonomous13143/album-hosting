@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import LinkifiedText from '@/components/LinkifiedText';
 import {
   Scale,
   CheckCircle2,
@@ -25,8 +26,6 @@ interface DmcaMessageItem {
 interface DmcaTicketData {
   id: string;
   token: string;
-  fullName: string;
-  email: string;
   status: 'pending' | 'completed' | 'rejected' | string;
   resolutionReason?: string | null;
   slaDeadline: string;
@@ -34,9 +33,6 @@ interface DmcaTicketData {
   updatedAt: string;
   workDescription: string;
   targetUrls: string;
-  originalWorkUrl?: string;
-  targetAlbumId?: string;
-  signature?: string;
 }
 
 export default function DmcaPage() {
@@ -47,10 +43,9 @@ export default function DmcaPage() {
   const [claimantEmail, setClaimantEmail] = useState('');
   const [workDescription, setWorkDescription] = useState('');
   const [targetUrls, setTargetUrls] = useState('');
-  const [verificationProof, setVerificationProof] = useState('');
+  const [originalWorkUrl, setOriginalWorkUrl] = useState('');
   const [goodFaithCheck, setGoodFaithCheck] = useState(false);
   const [perjuryCheck, setPerjuryCheck] = useState(false);
-  const [idAffirmationCheck, setIdAffirmationCheck] = useState(false);
   const [signature, setSignature] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
@@ -73,29 +68,18 @@ export default function DmcaPage() {
     e.preventDefault();
     setErrorMsg('');
 
-    if (!idAffirmationCheck) {
-      setErrorMsg(
-        'You must confirm that you have provided or will furnish verifiable photo identification with legal name unredacted.'
-      );
-      return;
-    }
-
     setSubmitting(true);
 
     try {
-      const combinedDescription = verificationProof.trim()
-        ? `${workDescription.trim()}\n\n[Claimant Photo ID / Proof URL: ${verificationProof.trim()}]`
-        : workDescription.trim();
-
       const res = await fetch('/api/dmca', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           claimantName,
           claimantEmail,
-          workDescription: combinedDescription,
+          workDescription: workDescription.trim(),
           targetUrls,
-          originalWorkUrl: verificationProof.trim() || undefined,
+          originalWorkUrl: originalWorkUrl.trim() || undefined,
           goodFaithCheck,
           perjuryCheck,
           signature,
@@ -125,7 +109,11 @@ export default function DmcaPage() {
     setTrackingLoading(true);
 
     try {
-      const res = await fetch(`/api/dmca?token=${encodeURIComponent(token)}`);
+      const res = await fetch('/api/dmca', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'lookup', token }),
+      });
       const data = await res.json();
       if (!res.ok) {
         setTrackingError(data.error || 'Ticket not found.');
@@ -158,7 +146,6 @@ export default function DmcaPage() {
           action: 'reply',
           token: trackingTicket.token,
           message: replyText.trim(),
-          senderName: trackingTicket.fullName,
         }),
       });
 
@@ -202,7 +189,10 @@ export default function DmcaPage() {
       <div className="flex justify-center">
         <div className="flex bg-zinc-900/90 p-1 rounded-lg border border-zinc-800">
           <button
-            onClick={() => setActiveTab('submit')}
+            onClick={() => {
+              setActiveTab('submit');
+              setSubmittedToken(null);
+            }}
             className={`px-5 py-2 rounded-md text-xs font-bold transition-colors cursor-pointer ${
               activeTab === 'submit'
                 ? 'bg-violet-600 text-white border border-violet-500/40'
@@ -212,7 +202,10 @@ export default function DmcaPage() {
             Submit Notice
           </button>
           <button
-            onClick={() => setActiveTab('track')}
+            onClick={() => {
+              setActiveTab('track');
+              setSubmittedToken(null);
+            }}
             className={`px-5 py-2 rounded-md text-xs font-bold transition-colors cursor-pointer ${
               activeTab === 'track'
                 ? 'bg-violet-600 text-white border border-violet-500/40'
@@ -233,7 +226,7 @@ export default function DmcaPage() {
           </h2>
         </div>
         <p className="text-[11px] leading-relaxed text-zinc-300">
-          Under Section 512(f) of the DMCA, any person who knowingly materially misrepresents that online material or activity is infringing shall be liable for damages, including court costs and attorneys&apos; fees incurred by the alleged infringer or the service provider. Automated scraping bots, copyright extortion rings, and malicious notices designed to harass performers or censor competitors will be dismissed immediately and reported to legal authorities. Only genuine copyright owners or authorized legal agents with verifiable identification may file.
+          Submit accurate information only if you own the copyright or are authorized to act for the owner. This form does not request government identification or identity-document links. A knowingly material misrepresentation in a copyright notice may have legal consequences under Section 512(f).
         </p>
       </div>
 
@@ -242,7 +235,7 @@ export default function DmcaPage() {
         <div className="flex items-center gap-2 pb-2 border-b border-zinc-800">
           <ShieldCheck className="w-5 h-5 text-violet-400 shrink-0" />
           <h2 className="text-sm sm:text-base font-bold text-white">
-            DMCA Compliance Protocol & Safe Harbor Procedure (10 Rules & Guarantees)
+            DMCA Notice Process (10 Rules)
           </h2>
         </div>
 
@@ -250,49 +243,49 @@ export default function DmcaPage() {
           <div className="p-3.5 rounded-xl bg-zinc-900 border border-zinc-800 space-y-1">
             <span className="font-bold text-violet-400 block">1. Statutory Safe Harbor (17 U.S.C. § 512)</span>
             <p className="text-zinc-400 text-[11px] leading-relaxed">
-              Album Hosting acts as an automated hosting intermediary and interactive computer service. We promptly quarantine and restrict infringing works upon receipt of a compliant notification.
+              A notice is reviewed against the information submitted. Filing a notice does not by itself establish safe-harbor eligibility or guarantee a particular result.
             </p>
           </div>
 
           <div className="p-3.5 rounded-xl bg-zinc-900 border border-zinc-800 space-y-1">
             <span className="font-bold text-violet-400 block">2. Who May Submit a Claim</span>
             <p className="text-zinc-400 text-[11px] leading-relaxed">
-              Only authentic copyright owners or officially designated legal agents with verified power of attorney may submit a takedown request under federal copyright law.
+              Submit a notice only if you own the copyright or are authorized to act for the owner.
             </p>
           </div>
 
           <div className="p-3.5 rounded-xl bg-zinc-900 border border-zinc-800 space-y-1">
-            <span className="font-bold text-violet-400 block">3. Mandatory Identity Verification (Anti-Fraud)</span>
+            <span className="font-bold text-violet-400 block">3. Do Not Send Identity Documents</span>
             <p className="text-zinc-400 text-[11px] leading-relaxed">
-              To eliminate automated spam scripts, malicious trolls, and extortion rings, all claimants must provide government-issued photo identification proof to corroborate their claim.
+              This form does not request a photo ID, ID number, or private identity-document link. Do not include those in your notice or replies.
             </p>
           </div>
 
           <div className="p-3.5 rounded-xl bg-zinc-900 border border-zinc-800 space-y-1">
-            <span className="font-bold text-violet-400 block">4. Permitted Redactions (Privacy Protected)</span>
+            <span className="font-bold text-violet-400 block">4. Limit Sensitive Information</span>
             <p className="text-zinc-400 text-[11px] leading-relaxed">
-              Claimants are encouraged to blur or redact sensitive details like driver&apos;s license numbers, SSN, and addresses. However, your <strong>Full Legal Name must remain unredacted</strong> to match the sworn signature.
+              Include only information needed to identify the work, locate the material, and contact you about the notice.
             </p>
           </div>
 
           <div className="p-3.5 rounded-xl bg-zinc-900 border border-zinc-800 space-y-1">
-            <span className="font-bold text-violet-400 block">5. Zero ID Storage & Immediate Deletion Policy</span>
+            <span className="font-bold text-violet-400 block">5. Keep Your Tracking Token Private</span>
             <p className="text-zinc-400 text-[11px] leading-relaxed">
-              For complete claimant safety and privacy, <strong>we do NOT store any identification documents or photo IDs</strong>. Verification media is reviewed strictly in temporary volatile memory to authenticate signatures and is <strong>immediately and permanently purged</strong>.
+              Your token grants access to the case status and message thread. Share it only with people you trust.
             </p>
           </div>
 
           <div className="p-3.5 rounded-xl bg-zinc-900 border border-zinc-800 space-y-1">
             <span className="font-bold text-violet-400 block">6. Zero Tolerance for Spam Bots & Extortion</span>
             <p className="text-zinc-400 text-[11px] leading-relaxed">
-              Automated scraper bots, bulk automated submissions, and anonymous extortion threats are automatically dismissed by firewalls and logged for legal prosecution.
+              Submission endpoints are rate limited. Repeated or abusive submissions may be blocked.
             </p>
           </div>
 
           <div className="p-3.5 rounded-xl bg-zinc-900 border border-zinc-800 space-y-1">
             <span className="font-bold text-violet-400 block">7. 17 U.S.C. § 512(f) Perjury Liability</span>
             <p className="text-zinc-400 text-[11px] leading-relaxed">
-              Filing a fraudulent takedown claim exposes the submitter to severe civil liability, statutory damages, and attorney fees under federal law and 18 U.S.C. § 1001.
+              The form includes good-faith and penalty-of-perjury statements. Submit accurate information and review those statements before filing.
             </p>
           </div>
 
@@ -313,7 +306,7 @@ export default function DmcaPage() {
           <div className="p-3.5 rounded-xl bg-zinc-900 border border-zinc-800 space-y-1">
             <span className="font-bold text-violet-400 block">10. Interactive Token Tracking & Two-Way Replies</span>
             <p className="text-zinc-400 text-[11px] leading-relaxed">
-              Track status in real time and converse directly with compliance officers. If additional proof or URLs are requested, you can reply directly using your token.
+              Use your token to check the case and reply to staff. Do not send passwords, payment details, or identity-document links in the thread.
             </p>
           </div>
         </div>
@@ -415,33 +408,17 @@ export default function DmcaPage() {
             />
           </div>
 
-          {/* Mandatory Identity Verification Proof Box */}
-          <div className="p-4 sm:p-5 rounded-2xl bg-zinc-900/60 border border-zinc-800 space-y-3">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-violet-400 shrink-0" />
-              <h3 className="font-bold text-white text-xs">
-                Mandatory Identity Verification (Anti-Fraud Protocol)
-              </h3>
-            </div>
-            <p className="text-[11px] text-zinc-400 leading-relaxed">
-              To eliminate automated spam scripts and fraudulent claims, all takedown requests must provide photo identification proof. You <strong>may blur or redact</strong> sensitive details such as license numbers, residential addresses, and dates of birth, but your <strong>full legal name must remain unredacted and clearly legible</strong> to match your sworn digital signature.
-            </p>
-            <div>
-              <label className="block text-xs font-bold text-zinc-300 mb-1.5">
-                Photo ID Verification Link or Storage URL *
-              </label>
-              <input
-                type="text"
-                required
-                value={verificationProof}
-                onChange={(e) => setVerificationProof(e.target.value)}
-                placeholder="Secure cloud or image URL showing ID with visible legal name"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white focus:border-violet-500 focus:outline-none font-mono"
-              />
-              <span className="text-[10px] text-zinc-400 mt-1.5 block">
-                <strong>Zero Storage Guarantee:</strong> We do NOT store your ID. It is verified strictly in volatile memory and purged immediately.
-              </span>
-            </div>
+          <div>
+            <label className="block text-xs font-bold text-zinc-300 mb-1.5">
+              Link to Original Copyrighted Work (optional)
+            </label>
+            <input
+              type="url"
+              value={originalWorkUrl}
+              onChange={(e) => setOriginalWorkUrl(e.target.value)}
+              placeholder="https://example.com/original-work"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white focus:border-violet-500 focus:outline-none font-mono"
+            />
           </div>
 
           {/* Statutory Statements & Affirmations */}
@@ -472,18 +449,6 @@ export default function DmcaPage() {
               </span>
             </label>
 
-            <label className="flex items-start gap-2.5 cursor-pointer">
-              <input
-                type="checkbox"
-                required
-                checked={idAffirmationCheck}
-                onChange={(e) => setIdAffirmationCheck(e.target.checked)}
-                className="mt-0.5 rounded border-zinc-700 text-violet-600 focus:ring-violet-500"
-              />
-              <span>
-                I confirm that I am a genuine copyright holder or attorney-in-fact, and I have provided photo identification with my legal name clearly visible (with optional redaction of non-essential identification numbers).
-              </span>
-            </label>
           </div>
 
           <div>
@@ -554,7 +519,6 @@ export default function DmcaPage() {
                   <span className="text-[11px] font-mono text-zinc-500 uppercase block">Ticket Identifier</span>
                   <div className="flex items-center gap-2">
                     <span className="text-lg font-mono font-black text-white">{trackingTicket.token}</span>
-                    <span className="text-xs text-zinc-400">({trackingTicket.fullName})</span>
                   </div>
                 </div>
 
@@ -619,11 +583,11 @@ export default function DmcaPage() {
               <div className="p-4 rounded-2xl bg-zinc-900/60 border border-zinc-800 space-y-2 text-xs">
                 <span className="text-zinc-400 uppercase text-[10px] font-bold block">Target Material URLs</span>
                 <p className="font-mono text-zinc-300 break-all bg-black/50 p-2.5 rounded-lg border border-zinc-800">
-                  {trackingTicket.targetUrls}
+                  <LinkifiedText text={trackingTicket.targetUrls} />
                 </p>
                 <div className="pt-2">
                   <span className="text-zinc-400 uppercase text-[10px] font-bold block">Claim Description</span>
-                  <p className="text-zinc-200 mt-1 leading-relaxed">{trackingTicket.workDescription}</p>
+                  <p className="text-zinc-200 mt-1 leading-relaxed whitespace-pre-wrap"><LinkifiedText text={trackingTicket.workDescription} /></p>
                 </div>
               </div>
 
@@ -667,7 +631,7 @@ export default function DmcaPage() {
                               {new Date(m.createdAt).toLocaleString()}
                             </span>
                           </div>
-                          <p className="text-zinc-200 leading-relaxed whitespace-pre-wrap">{m.message}</p>
+                          <p className="text-zinc-200 leading-relaxed whitespace-pre-wrap"><LinkifiedText text={m.message} /></p>
                         </div>
                       );
                     })
@@ -681,7 +645,7 @@ export default function DmcaPage() {
                       Reply to Legal Staff / Provide Missing Information
                     </label>
                     <p className="text-[11px] text-zinc-400">
-                      Use this box to respond to staff requests, provide missing verification proof URLs, or clarify details.
+                      Use this box to respond to staff requests or clarify details. Do not send identity documents or sensitive account information.
                     </p>
                   </div>
 

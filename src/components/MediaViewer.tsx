@@ -7,6 +7,7 @@ import { ChevronLeft, ChevronRight, Play, Layers, RotateCcw } from 'lucide-react
 export interface MediaItem {
   id: string;
   mediaType: 'image' | 'video';
+  sourceType?: 'upload' | 'embed' | 'external_image';
   filePath: string;
   posterPath?: string | null;
   originalName: string;
@@ -59,6 +60,28 @@ export default function MediaViewer({ media, title, compact = false }: MediaView
           loading={compact ? 'lazy' : 'eager'}
           className="w-full h-full object-contain max-h-[700px] transition-transform duration-300"
         />
+      ) : currentItem.sourceType === 'embed' ? (
+        compact && currentItem.posterPath ? (
+          <Image
+            src={currentItem.posterPath}
+            alt={title}
+            fill
+            unoptimized
+            loading="lazy"
+            className="w-full h-full object-contain max-h-[700px] transition-transform duration-300"
+          />
+        ) : (
+          <iframe
+            key={currentItem.id || currentItem.filePath}
+            src={currentItem.filePath}
+            title={title}
+            allow="autoplay; fullscreen; picture-in-picture"
+            allowFullScreen
+            loading="lazy"
+            referrerPolicy="strict-origin-when-cross-origin"
+            className="w-full aspect-video min-h-[300px] max-h-[700px] border-0 bg-black block"
+          />
+        )
       ) : (
         <div className="relative w-full h-full flex items-center justify-center">
           <video

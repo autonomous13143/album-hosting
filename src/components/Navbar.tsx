@@ -18,8 +18,8 @@ import {
   Moon,
   Eye,
   Sparkles,
-  Palette,
 } from 'lucide-react';
+import { fetchJsonCached, invalidateClientCache } from '@/lib/client-cache';
 
 interface AuthUser {
   id: string;
@@ -38,7 +38,7 @@ export default function Navbar() {
   const [searchQuery, setSearchQuery] = useState('');
   const [siteActive, setSiteActive] = useState(1);
   const [showBottomBar, setShowBottomBar] = useState(true);
-  const [theme, setTheme] = useState<'dark' | 'light' | 'midnight' | 'velvet'>('dark');
+  const [theme, setTheme] = useState<'dark' | 'light' | 'midnight'>('dark');
   const [mounted, setMounted] = useState(false);
   const [currentQueryType, setCurrentQueryType] = useState<string | null>(null);
 
@@ -62,7 +62,6 @@ export default function Navbar() {
         const cl = document.documentElement.classList;
         if (cl.contains('light')) setTheme('light');
         else if (cl.contains('midnight')) setTheme('midnight');
-        else if (cl.contains('velvet')) setTheme('velvet');
         else setTheme('dark');
       }
     });
@@ -70,7 +69,7 @@ export default function Navbar() {
 
   const toggleTheme = () => {
     if (typeof document === 'undefined') return;
-    const order: Array<'dark' | 'light' | 'midnight' | 'velvet'> = ['dark', 'light', 'midnight', 'velvet'];
+    const order: Array<'dark' | 'light' | 'midnight'> = ['dark', 'light', 'midnight'];
     const next = order[(order.indexOf(theme) + 1) % order.length];
     document.documentElement.classList.remove('dark', 'light', 'midnight', 'velvet');
     document.documentElement.classList.add(next);
@@ -100,13 +99,19 @@ export default function Navbar() {
   };
 
   useEffect(() => {
-    fetch('/api/auth/me')
-      .then((res) => res.json())
-      .then((data) => {
-        setCurrentUser(data.user);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
+    const syncAuth = (bypassCache = false) => {
+      if (bypassCache) invalidateClientCache('/api/auth/me');
+      fetchJsonCached<{ user: AuthUser | null }>('/api/auth/me', bypassCache ? 0 : 8_000)
+        .then((data) => {
+          setCurrentUser(data.user);
+          setLoading(false);
+        })
+        .catch(() => setLoading(false));
+    };
+    syncAuth(false);
+    const onAuthChanged = () => syncAuth(true);
+    window.addEventListener('auth-state-changed', onAuthChanged);
+    return () => window.removeEventListener('auth-state-changed', onAuthChanged);
   }, [pathname]);
 
   // Floating mobile taskbar auto-hide on scroll down, auto-show on scroll up
@@ -174,7 +179,7 @@ export default function Navbar() {
           showBottomBar ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0 pointer-events-none'
         }`}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 min-w-0">
           {/* Left: Logo & Brand Name */}
           <Link href="/albums" className="flex items-center gap-2.5 group shrink-0">
             <div className="relative">
@@ -195,7 +200,7 @@ export default function Navbar() {
           </Link>
 
           {/* Desktop Navigation: Translucent Glass Pill Bar */}
-          <div className="hidden md:flex items-center gap-2.5">
+          <div className="hidden md:flex items-center gap-2 min-w-0 shrink">
             <nav className="flex items-center gap-1 rounded-full bg-white/[0.04] backdrop-blur-xl border border-white/10 px-1.5 py-1 shadow-inner">
               {/* 1. Upload */}
               <Link
@@ -256,10 +261,10 @@ export default function Navbar() {
                   <input
                     type="text"
                     autoFocus
-                    placeholder="Search albums, tags..."
+                    placeholder="Search albums..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-32 lg:w-44 pl-8 pr-7 py-1 rounded-full bg-zinc-900 border border-pink-500/60 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:ring-1 focus:ring-pink-500 transition-all font-medium"
+                    className="w-40 lg:w-52 pl-8 pr-7 py-1 rounded-full bg-zinc-900 border border-pink-500/60 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:ring-1 focus:ring-pink-500 transition-all font-medium"
                   />
                   <Search className="w-3.5 h-3.5 text-pink-400 absolute left-2.5 pointer-events-none" />
                   <button
@@ -325,7 +330,7 @@ export default function Navbar() {
                 </Link>
               )}
 
-              {/* 4-Theme Switcher */}
+              {/* 3-Theme Switcher */}
               <button
                 type="button"
                 onClick={toggleTheme}
@@ -336,8 +341,6 @@ export default function Navbar() {
                   <Sun className="w-4 h-4 text-amber-400" />
                 ) : theme === 'light' ? (
                   <Sparkles className="w-4 h-4 text-sky-400" />
-                ) : theme === 'midnight' ? (
-                  <Palette className="w-4 h-4 text-pink-400" />
                 ) : (
                   <Moon className="w-4 h-4 text-violet-400" />
                 )}
@@ -419,8 +422,6 @@ export default function Navbar() {
                 <Sun className="w-4 h-4 text-amber-400" />
               ) : theme === 'light' ? (
                 <Sparkles className="w-4 h-4 text-sky-400" />
-              ) : theme === 'midnight' ? (
-                <Palette className="w-4 h-4 text-pink-400" />
               ) : (
                 <Moon className="w-4 h-4 text-violet-400" />
               )}

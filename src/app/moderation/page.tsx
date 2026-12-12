@@ -51,7 +51,7 @@ interface PendingAlbum {
   picCount?: number;
   vidCount?: number;
   totalSizeMB: string;
-  author: { id: string; username: string; email: string };
+  author: { id: string; username: string };
   media: MediaStripItem[];
 }
 
@@ -114,6 +114,22 @@ interface ModStats {
   yearRangeLabel?: string;
 }
 
+interface RestrictedMediaItem {
+  id: string;
+  albumId: string;
+  albumTitle: string;
+  albumVisibility: string;
+  postId: string;
+  mediaType: 'image' | 'video';
+  filePath: string;
+  posterPath?: string | null;
+  originalName: string;
+  formattedName?: string | null;
+  restrictionNotes?: string | null;
+  authorUsername: string;
+  createdAt: string;
+}
+
 interface CommunityReportItem {
   id: string;
   entityId: string;
@@ -122,8 +138,6 @@ interface CommunityReportItem {
   reason: string;
   severity: 'low' | 'medium' | 'high' | 'critical';
   status: 'pending' | 'resolved' | 'dismissed';
-  reporterId?: string | null;
-  reporterIp?: string | null;
   reportCount?: number;
   createdAt: string;
   album?: {
@@ -158,6 +172,7 @@ export default function ModerationPortalPage() {
   const [staffChatInput, setStaffChatInput] = useState('');
   const [sendingStaffChat, setSendingStaffChat] = useState(false);
   const [albums, setAlbums] = useState<PendingAlbum[]>([]);
+  const [restrictedMedia, setRestrictedMedia] = useState<RestrictedMediaItem[]>([]);
   const [pendingSearch, setPendingSearch] = useState('');
   const [loadingQueue, setLoadingQueue] = useState(false);
 
@@ -239,6 +254,7 @@ export default function ModerationPortalPage() {
       const data = await res.json();
       if (res.ok) {
         setAlbums(data.albums || []);
+        setRestrictedMedia(data.restrictedMedia || []);
         setDmcaTickets(data.dmca || []);
         setLogs(data.logs || []);
         setStats(data.stats || null);
@@ -307,6 +323,29 @@ export default function ModerationPortalPage() {
     }
   };
 
+  const handleRestrictedMediaAction = async (
+    mediaId: string,
+    action: 'restore' | 'delete'
+  ) => {
+    try {
+      const res = await fetch('/api/moderation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entityType: 'media', mediaIds: [mediaId], action }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Action failed.');
+        return;
+      }
+      setActionMessage(data.message);
+      setTimeout(() => setActionMessage(null), 4000);
+      void fetchQueue();
+    } catch {
+      alert('Network error.');
+    }
+  };
+
   const handleUpdateReport = async (
     reportId: string,
     status: 'pending' | 'resolved' | 'dismissed',
@@ -356,7 +395,11 @@ export default function ModerationPortalPage() {
     setTicketReplyText('');
     setLoadingTicketMessages(true);
     try {
-      const res = await fetch(`/api/dmca?token=${encodeURIComponent(ticket.token)}`);
+      const res = await fetch('/api/dmca', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'lookup', token: ticket.token }),
+      });
       const data = await res.json();
       setTicketMessages(res.ok && data.messages ? data.messages : []);
     } catch {
@@ -533,7 +576,7 @@ export default function ModerationPortalPage() {
 
   return (
     <div className="min-h-screen bg-[#08090d] text-zinc-100 pb-24 md:pb-12">
-      <main className="max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4">
+      <main className="max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 animate-fade-in">
         {/* Compact Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -735,6 +778,73 @@ export default function ModerationPortalPage() {
                 </div>
               )}
             </div>
+
+            {/* Individually Restricted Pics & Videos (Visible to Admin / Restricting Mod) */}
+            {restrictedMedia.length > 0 && (
+              <div className="space-y-2">
+                <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                  Restricted Pics &amp; Videos ({restrictedMedia.length})
+                </h2>
+                <div className="space-y-2.5">
+                  {restrictedMedia.map((item) => (
+                    <div key={item.id} className="p-3 rounded-2xl bg-[#121216] border border-zinc-800/90 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Link
+                          href={`/albums/${item.albumId}`}
+                          target="_blank"
+                          className="w-12 h-14 rounded-xl overflow-hidden bg-black border border-zinc-800 shrink-0 flex items-center justify-center"
+                        >
+                          {item.posterPath || item.mediaType === 'image' ? (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img src={item.posterPath || item.filePath} alt={item.originalName} className="w-full h-full object-cover" />
+                          ) : (
+                            <Film className="w-5 h-5 text-sky-400" />
+                          )}
+                        </Link>
+                        <div className="min-w-0 space-y-0.5 text-xs">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase">
+                              {item.mediaType}
+                            </span>
+                            <Link href={`/albums/${item.albumId}`} target="_blank" className="font-bold text-white hover:text-pink-400 truncate">
+                              {item.albumTitle}
+                            </Link>
+                          </div>
+                          <p className="text-[11px] font-mono text-zinc-400 truncate">
+                            {item.formattedName || item.originalName} · @{item.authorUsername}
+                          </p>
+                          {item.restrictionNotes && (
+                            <p className="text-[11px] text-zinc-300 truncate">{item.restrictionNotes}</p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => void handleRestrictedMediaAction(item.id, 'restore')}
+                          className="px-3 py-1.5 rounded-full bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Unrestrict</span>
+                        </button>
+                        {isAdmin && (
+                          <button
+                            onClick={() => {
+                              if (confirm(`Permanently delete restricted file "${item.originalName}"?`)) {
+                                void handleRestrictedMediaAction(item.id, 'delete');
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-full bg-pink-600/15 hover:bg-pink-600/30 border border-pink-500/40 text-pink-400 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Audit Logs & Work (10 per page) */}
             <div className="space-y-2">
@@ -1011,7 +1121,7 @@ export default function ModerationPortalPage() {
                           </span>
                         )}
                         {rep.album ? (
-                          <Link href={`/albums/${rep.album.id}`} target="_blank" className="text-sm font-bold text-white hover:text-pink-400">
+                          <Link href={`/albums/${rep.album.id}`} target="_blank" rel="noopener noreferrer" className="text-sm font-bold text-white hover:text-pink-400">
                             {rep.album.title}
                           </Link>
                         ) : (
@@ -1024,7 +1134,7 @@ export default function ModerationPortalPage() {
                         {rep.album?.authorUsername && (
                           <>
                             <span>·</span>
-                            <Link href={`/users/${encodeURIComponent(rep.album.authorUsername)}`} className="font-semibold text-zinc-300 hover:text-white">
+                            <Link href={`/users/${encodeURIComponent(rep.album.authorUsername)}`} target="_blank" rel="noopener noreferrer" className="font-semibold text-zinc-300 hover:text-white">
                               @{rep.album.authorUsername}
                             </Link>
                           </>
@@ -1137,7 +1247,19 @@ export default function ModerationPortalPage() {
                 {filteredDmca.map((ticket) => {
                   const key = `dmca:${ticket.id}`;
                   const isExpanded = Boolean(expandedItems[key]);
-                  const remainingHours = Math.max(0, Math.floor((ticket.slaDueAt - (nowTs || 0)) / 3600000));
+                  const rawDueMs =
+                    typeof ticket.slaDueAt === 'number'
+                      ? ticket.slaDueAt
+                      : ticket.slaDueAt
+                      ? new Date(ticket.slaDueAt).getTime()
+                      : NaN;
+                  const dueMs = Number.isFinite(rawDueMs)
+                    ? rawDueMs
+                    : new Date(ticket.createdAt).getTime() + 24 * 3600000;
+                  const remainingHours =
+                    Number.isFinite(dueMs) && nowTs
+                      ? Math.max(0, Math.floor((dueMs - nowTs) / 3600000))
+                      : 24;
                   return (
                     <div key={ticket.id} className="p-3.5 sm:p-4 rounded-2xl bg-[#121216] border border-zinc-800/90 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1146,7 +1268,7 @@ export default function ModerationPortalPage() {
                             {ticket.token}
                           </span>
                           {ticket.targetAlbum ? (
-                            <Link href={`/albums/${ticket.targetAlbum.id}`} target="_blank" className="text-sm font-bold text-white hover:text-pink-400">
+                            <Link href={`/albums/${ticket.targetAlbum.id}`} target="_blank" rel="noopener noreferrer" className="text-sm font-bold text-white hover:text-pink-400">
                               {ticket.targetAlbum.title}
                             </Link>
                           ) : (
@@ -1172,7 +1294,8 @@ export default function ModerationPortalPage() {
                           <LinkifiedText text={ticket.workDescription} />
                         </p>
                         <div className="text-[11px] text-zinc-400 break-all">
-                          <strong className="text-zinc-300">URLs:</strong> {ticket.infringingUrls}
+                          <strong className="text-zinc-300">URLs:</strong>{' '}
+                          <LinkifiedText text={ticket.infringingUrls} />
                         </div>
                         {ticket.workDescription.length > 90 && (
                           <button
@@ -1301,6 +1424,67 @@ export default function ModerationPortalPage() {
                 </div>
               )}
             </div>
+
+            <div className="space-y-2.5">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                Restricted Pics &amp; Videos ({restrictedMedia.length})
+              </h2>
+              {restrictedMedia.length === 0 ? (
+                <div className="p-6 rounded-2xl bg-[#121216] border border-zinc-800 text-center text-xs text-zinc-500">
+                  No individually restricted pics or videos.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {restrictedMedia.map((item) => (
+                    <div key={item.id} className="p-3.5 rounded-2xl bg-[#121216] border border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Link
+                          href={`/albums/${item.albumId}`}
+                          target="_blank"
+                          className="w-11 h-12 rounded-xl overflow-hidden bg-black border border-zinc-800 shrink-0 flex items-center justify-center"
+                        >
+                          {item.posterPath || item.mediaType === 'image' ? (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img src={item.posterPath || item.filePath} alt={item.originalName} className="w-full h-full object-cover" />
+                          ) : (
+                            <Film className="w-4 h-4 text-sky-400" />
+                          )}
+                        </Link>
+                        <div className="min-w-0">
+                          <Link href={`/albums/${item.albumId}`} target="_blank" className="font-bold text-white hover:text-pink-400">
+                            {item.albumTitle}
+                          </Link>
+                          <div className="text-[11px] text-zinc-400 truncate">
+                            {item.mediaType.toUpperCase()} · {item.formattedName || item.originalName}
+                          </div>
+                          {item.restrictionNotes && (
+                            <div className="text-[11px] text-zinc-300 truncate">{item.restrictionNotes}</div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => void handleRestrictedMediaAction(item.id, 'restore')}
+                          className="px-3 py-1 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 font-bold cursor-pointer"
+                        >
+                          Unrestrict
+                        </button>
+                        <button
+                          onClick={() => {
+                            if (confirm(`Permanently delete restricted file "${item.originalName}"?`)) {
+                              void handleRestrictedMediaAction(item.id, 'delete');
+                            }
+                          }}
+                          className="px-3 py-1 rounded-full bg-pink-600/20 border border-pink-500/40 text-pink-300 font-bold cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
         )}
 
@@ -1416,9 +1600,9 @@ export default function ModerationPortalPage() {
 
               <div className="text-xs space-y-1.5">
                 <div><strong className="text-white">Claimant:</strong> <span className="text-zinc-300">{selectedTicket.fullName} ({selectedTicket.email})</span></div>
-                <div><strong className="text-white">Links:</strong> <span className="text-zinc-300 break-all">{selectedTicket.infringingUrls}</span></div>
-                {selectedTicket.originalWorkUrl && (
-                  <div><strong className="text-white">Original Work:</strong> <span className="text-zinc-300 break-all">{selectedTicket.originalWorkUrl}</span></div>
+                <div><strong className="text-white">Links:</strong> <span className="text-zinc-300 break-all"><LinkifiedText text={selectedTicket.infringingUrls} /></span></div>
+                {selectedTicket.originalWorkUrl && selectedTicket.originalWorkUrl !== 'N/A' && (
+                  <div><strong className="text-white">Original Work:</strong> <span className="text-zinc-300 break-all"><LinkifiedText text={selectedTicket.originalWorkUrl} /></span></div>
                 )}
                 <div><strong className="text-white">Reason / Work:</strong> <span className="text-zinc-300"><LinkifiedText text={selectedTicket.workDescription} /></span></div>
               </div>

@@ -7,7 +7,7 @@ interface LinkifiedTextProps {
   className?: string;
 }
 
-const URL_REGEX = /(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+)/gi;
+const URL_REGEX = /(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+|(?<![\w/])\/(?:albums|posts|users)\/[^\s<>"']+)/gi;
 
 export default function LinkifiedText({ text, className }: LinkifiedTextProps) {
   if (!text) return null;
@@ -29,7 +29,8 @@ export default function LinkifiedText({ text, className }: LinkifiedTextProps) {
     }
 
     if (raw) {
-      const href = raw.toLowerCase().startsWith('http') ? raw : `https://${raw}`;
+      const isInternalPath = raw.startsWith('/');
+      const href = isInternalPath ? raw : raw.toLowerCase().startsWith('http') ? raw : `https://${raw}`;
       parts.push(
         <a
           key={`${idx}-${raw}`}
