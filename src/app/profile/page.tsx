@@ -30,6 +30,7 @@ import {
   Link2,
 } from 'lucide-react';
 import LinkifiedText from '@/components/LinkifiedText';
+import { invalidateClientCache } from '@/lib/client-cache';
 
 interface ConnectedAlbumItem {
   id: string;
@@ -141,9 +142,13 @@ function ProfileContent() {
 
   // Auth form state (for logged out visitors)
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
   const [authUsername, setAuthUsername] = useState('');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
+  const [authOtpCode, setAuthOtpCode] = useState('');
+  const [otpSentMessage, setOtpSentMessage] = useState<string | null>(null);
+  const [sendingOtp, setSendingOtp] = useState(false);
   const [authClaimToken, setAuthClaimToken] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
@@ -153,10 +158,12 @@ function ProfileContent() {
   const [claimStatus, setClaimStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [claiming, setClaiming] = useState(false);
 
-  // Fetch current authenticated user
+  // Fetch current authenticated user with timeout protection so guest view never hangs
   const fetchUser = useCallback(async () => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
     try {
-      const res = await fetch('/api/auth/me');
+      const res = await fetch('/api/auth/me', { cache: 'no-store', signal: controller.signal });
       const data = await res.json();
       if (data.user && data.user.role !== 'anonymous') {
         setCurrentUser(data.user);
@@ -169,6 +176,7 @@ function ProfileContent() {
     } catch {
       setCurrentUser(null);
     } finally {
+      clearTimeout(timeoutId);
       setLoading(false);
     }
   }, []);
@@ -266,8 +274,72 @@ function ProfileContent() {
     }
   }, [currentUser, fetchMyAlbums]);
 
+  const authErrorParam = searchParams.get('auth_error');
+  const googleAuthErrorMessage =
+    authErrorParam === 'google_not_configured'
+      ? 'Google OAuth is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env.'
+      : authErrorParam === 'google_cancelled'
+      ? 'Google sign-in was cancelled.'
+      : authErrorParam === 'google_unverified_email'
+      ? 'Your Google account email is not verified.'
+      : authErrorParam
+      ? 'Google sign-in failed. Please try again or use Email OTP / password.'
+      : null;
+
+  const handleSendOtp = async () => {
+    setAuthError(null);
+    setOtpSentMessage(null);
+    if (!authEmail.trim()) {
+      setAuthError('Enter your email address first.');
+      return;
+    }
+    setSendingOtp(true);
+    try {
+      const res = await fetch('/api/auth/otp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: authEmail.trim(), purpose: 'login' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to send verification code.');
+      setOtpSentMessage(data.message || 'Verification code sent to your email.');
+    } catch (err: unknown) {
+      setAuthError((err as Error).message || 'Failed to send verification code.');
+    } finally {
+      setSendingOtp(false);
+    }
+  };
+
+  const handleOtpVerifySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthSubmitting(true);
+    try {
+      const res = await fetch('/api/auth/otp/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: authEmail.trim(), code: authOtpCode.trim(), purpose: 'login' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Invalid verification code.');
+      await fetchUser();
+      invalidateClientCache('/api/auth/me');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('auth-state-changed'));
+      }
+    } catch (err: unknown) {
+      setAuthError((err as Error).message || 'Verification failed.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
   const handleLogout = async () => {
     await fetch('/api/auth/logout', { method: 'POST' });
+    invalidateClientCache('/api/auth/me');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('auth-state-changed'));
+    }
     setCurrentUser(null);
     setAlbums([]);
     router.refresh();
@@ -290,7 +362,7 @@ function ProfileContent() {
     }
     setUploadingAvatar(true);
     try {
-      const res = await fetch('/api/upload', {
+      const res = await fetch('/api/upload?purpose=avatar', {
         method: 'POST',
         headers: {
           'Content-Type': file.type || 'image/jpeg',
@@ -521,6 +593,10 @@ function ProfileContent() {
       }
 
       await fetchUser();
+      invalidateClientCache('/api/auth/me');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('auth-state-changed'));
+      }
     } catch (err: unknown) {
       setAuthError((err as Error).message || 'Something went wrong.');
     } finally {
@@ -621,25 +697,129 @@ function ProfileContent() {
               </button>
             </div>
 
-            <div className="w-full py-2.5 px-4 rounded-xl bg-zinc-900 text-zinc-500 font-semibold text-xs text-center border border-zinc-800">
-              Google sign-in is not configured yet.
-            </div>
+            <a
+              href="/api/auth/google"
+              className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-zinc-100 text-zinc-900 font-bold text-xs flex items-center justify-center gap-2 border border-zinc-300 shadow-sm transition-colors"
+            >
+              <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"/>
+                <path fill="#34A853" d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.08.72-2.46 1.15-4.22 1.15-3.24 0-5.98-2.19-6.96-5.13H1.04v3.14C3.05 21.14 7.21 24 12 24Z"/>
+                <path fill="#FBBC05" d="M5.04 14.01c-.25-.72-.39-1.49-.39-2.29s.14-1.57.39-2.29V6.29H1.04C.38 7.6 0 9.08 0 11.72c0 2.64.38 4.12 1.04 5.43l4-3.14Z"/>
+                <path fill="#EA4335" d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.09 15.3 0 12 0 7.21 0 3.05 2.86 1.04 7.01l4 3.14c.98-2.94 3.72-5.4 6.96-5.4Z"/>
+              </svg>
+              <span>Continue with Google</span>
+            </a>
 
             <div className="relative my-4">
               <div className="absolute inset-0 flex items-center">
                 <div className="w-full border-t border-zinc-800" />
               </div>
               <div className="relative flex justify-center text-[10px] uppercase font-bold text-zinc-500">
-                <span className="bg-zinc-950 px-2">or continue with email</span>
+                <span className="bg-zinc-950 px-2">or continue with credentials</span>
               </div>
             </div>
 
-            {authError && (
-              <div className="mb-4 p-3 rounded-xl bg-pink-950/60 border border-pink-500/40 text-pink-200 text-xs flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 text-pink-400" />
-                <span>{authError}</span>
+            {authMode === 'login' && (
+              <div className="grid grid-cols-2 gap-1.5 mb-4 p-1 rounded-xl bg-zinc-900/70 border border-zinc-800/80 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginMethod('password');
+                    setAuthError(null);
+                  }}
+                  className={`py-1.5 rounded-lg transition-colors cursor-pointer ${
+                    loginMethod === 'password' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Password
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginMethod('otp');
+                    setAuthError(null);
+                  }}
+                  className={`py-1.5 rounded-lg transition-colors cursor-pointer ${
+                    loginMethod === 'otp' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Email OTP
+                </button>
               </div>
             )}
+
+            {(authError || googleAuthErrorMessage) && (
+              <div className="mb-4 p-3 rounded-xl bg-pink-950/60 border border-pink-500/40 text-pink-200 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-pink-400" />
+                <span>{authError || googleAuthErrorMessage}</span>
+              </div>
+            )}
+
+            {otpSentMessage && (
+              <div className="mb-4 p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-200 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                <span>{otpSentMessage}</span>
+              </div>
+            )}
+
+            {authMode === 'login' && loginMethod === 'otp' ? (
+              <form onSubmit={handleOtpVerifySubmit} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
+                    Email Address
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="email"
+                      required
+                      placeholder="you@example.com"
+                      value={authEmail}
+                      onChange={(e) => setAuthEmail(e.target.value)}
+                      className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700 text-sm text-white placeholder:text-zinc-600 outline-none focus:border-violet-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSendOtp}
+                      disabled={sendingOtp || !authEmail.trim()}
+                      className="px-3.5 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-xs font-bold text-white border border-zinc-700 shrink-0 cursor-pointer"
+                    >
+                      {sendingOtp ? 'Sending...' : 'Send OTP'}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
+                    6-Digit OTP Code
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    placeholder="123456"
+                    value={authOtpCode}
+                    onChange={(e) => setAuthOtpCode(e.target.value.replace(/\D/g, ''))}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700 text-sm font-mono tracking-widest text-white placeholder:text-zinc-600 outline-none focus:border-violet-500"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={authSubmitting || authOtpCode.length !== 6}
+                  className="w-full py-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-violet-600/30 transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {authSubmitting ? (
+                    <div className="w-4 h-4 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+                  ) : (
+                    <>
+                      <span>Verify OTP &amp; Sign In</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </>
+                  )}
+                </button>
+              </form>
+            ) : (
 
             <form onSubmit={handleAuthSubmit} className="space-y-4">
               <div>
@@ -720,6 +900,7 @@ function ProfileContent() {
                 )}
               </button>
             </form>
+            )}
           </div>
         </main>
       </div>

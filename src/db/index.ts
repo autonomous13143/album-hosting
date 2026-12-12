@@ -277,6 +277,20 @@ async function initializeDb() {
   await ensureColumn('dmca_tickets', 'handled_by TEXT');
 
   await client.execute(`
+    CREATE TABLE IF NOT EXISTS email_otps (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      purpose TEXT NOT NULL DEFAULT 'login',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      consumed_at INTEGER,
+      created_at INTEGER NOT NULL
+    );
+  `);
+  await client.execute(`CREATE INDEX IF NOT EXISTS idx_email_otps_email_created ON email_otps(email, created_at DESC)`);
+
+  await client.execute(`
     CREATE TABLE IF NOT EXISTS site_announcements (
       id TEXT PRIMARY KEY,
       message TEXT NOT NULL,
@@ -316,6 +330,9 @@ async function initializeDb() {
   await ensureColumn('dmca_tickets', 'resolution_reason TEXT');
   await ensureColumn('reports', 'category TEXT NOT NULL DEFAULT "other"');
   await ensureColumn('reports', 'reporter_id TEXT');
+  await ensureColumn('media_assets', 'file_hash TEXT');
+  await ensureColumn('media_assets', 'source_type TEXT NOT NULL DEFAULT "upload"');
+  await ensureColumn('media_assets', 'external_host TEXT');
 
   await client.execute('CREATE INDEX IF NOT EXISTS idx_albums_public_created ON albums(status, visibility, created_at DESC)');
   await client.execute('CREATE INDEX IF NOT EXISTS idx_albums_public_views ON albums(status, visibility, view_count DESC)');
@@ -328,6 +345,7 @@ async function initializeDb() {
   await client.execute('CREATE INDEX IF NOT EXISTS idx_media_post ON media_assets(post_id)');
   await client.execute('CREATE INDEX IF NOT EXISTS idx_media_file_path ON media_assets(file_path)');
   await client.execute('CREATE INDEX IF NOT EXISTS idx_media_poster_path ON media_assets(poster_path)');
+  await client.execute('CREATE INDEX IF NOT EXISTS idx_media_file_hash ON media_assets(file_hash)');
   await client.execute('CREATE INDEX IF NOT EXISTS idx_media_unattached ON media_assets(created_at) WHERE album_id IS NULL AND post_id IS NULL');
   await client.execute('CREATE INDEX IF NOT EXISTS idx_media_upload_session_unattached ON media_assets(upload_session_hash, created_at) WHERE album_id IS NULL AND post_id IS NULL');
   await client.execute('CREATE INDEX IF NOT EXISTS idx_album_items_album_order ON album_items(album_id, display_order)');

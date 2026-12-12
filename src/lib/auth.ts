@@ -5,6 +5,7 @@ import { db, ensureDbInitialized } from '@/db';
 import { users } from '@/db/schema';
 import { eq, or } from 'drizzle-orm';
 import crypto from 'crypto';
+import { getCached, setCached, invalidateCachePrefix } from '@/lib/cache';
 
 if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
   throw new Error('JWT_SECRET environment variable is required in production.');
@@ -25,6 +26,20 @@ export interface SessionPayload {
 export async function hashPassword(password: string): Promise<string> {
   const salt = await bcrypt.genSalt(10);
   return bcrypt.hash(password, salt);
+}
+
+export function hashOtpCode(email: string, code: string): string {
+  return crypto
+    .createHmac('sha256', JWT_SECRET_STRING)
+    .update(`${email.toLowerCase().trim()}:${code.trim()}`)
+    .digest('hex');
+}
+
+export function shouldUseSecureCookie(request: Request): boolean {
+  const forwardedProto = (request.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+  if (forwardedProto === 'https') return true;
+  if (forwardedProto === 'http') return false;
+  return request.url.startsWith('https://');
 }
 
 export async function verifyPassword(password: string, hash: string): Promise<boolean> {
@@ -81,7 +96,13 @@ export async function getCurrentUser(): Promise<SessionPayload | null> {
     const session = await verifySessionToken(token);
     if (!session) return null;
 
-    // Check live user record (role, status, ban expiry) so role promotions/demotions take effect immediately
+    const cacheKey = `user-session:${session.userId}`;
+    const cachedUser = getCached<SessionPayload | null>(cacheKey);
+    if (cachedUser !== null) {
+      return cachedUser;
+    }
+
+    // Check live user record (role, status, ban expiry) so role promotions/demotions take effect cleanly
     const userRecords = await db
       .select({
         id: users.id,
@@ -106,17 +127,21 @@ export async function getCurrentUser(): Promise<SessionPayload | null> {
       if (u.banExpiresAt && u.banExpiresAt <= now) {
         // Temporary ban has expired, auto-unban
         await db.update(users).set({ status: 'active', bannedAt: null, banExpiresAt: null, banReason: null }).where(eq(users.id, u.id));
+        invalidateCachePrefix(`user-session:${u.id}`);
       } else {
         return null; // Active ban, deny session
       }
     }
 
-    return {
+    const resolved: SessionPayload = {
       userId: u.id,
       email: u.email,
       username: u.username,
       role: u.role as UserRole,
     };
+    // Short 5s TTL coalesces bursts of concurrent requests on one page load
+    setCached(cacheKey, resolved, 5_000);
+    return resolved;
   } catch {
     return null;
   }

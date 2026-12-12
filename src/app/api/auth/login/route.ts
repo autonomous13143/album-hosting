@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { users } from '@/db/schema';
 import { eq, or } from 'drizzle-orm';
-import { verifyPassword, createSessionToken, COOKIE_NAME, getClientIp } from '@/lib/auth';
+import { verifyPassword, createSessionToken, COOKIE_NAME, getClientIp, shouldUseSecureCookie } from '@/lib/auth';
 import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
 
 export async function POST(request: Request) {
@@ -93,7 +93,7 @@ export async function POST(request: Request) {
       name: COOKIE_NAME,
       value: token,
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
+      secure: shouldUseSecureCookie(request),
       sameSite: 'lax',
       path: '/',
       maxAge: 60 * 60 * 24 * 7,

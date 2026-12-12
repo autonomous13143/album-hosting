@@ -83,11 +83,14 @@ export const mediaAssets = sqliteTable('media_assets', {
   uploaderId: text('uploader_id').references(() => users.id, { onDelete: 'set null' }),
   uploadSessionHash: text('upload_session_hash'),
   mediaType: text('media_type', { enum: ['image', 'video'] }).notNull(),
+  sourceType: text('source_type', { enum: ['upload', 'embed', 'external_image'] }).notNull().default('upload'),
+  externalHost: text('external_host'),
   filePath: text('file_path').notNull(),
   originalName: text('original_name').notNull(),
   formattedName: text('formatted_name'), // e.g. sunset-beach_01.jpg
   mimeType: text('mime_type').notNull(),
   fileSize: integer('file_size').notNull(),
+  fileHash: text('file_hash'),
   width: integer('width'),
   height: integer('height'),
   duration: integer('duration'), // seconds for video
@@ -215,6 +218,17 @@ export const chatMessages = sqliteTable('chat_messages', {
   senderUsername: text('sender_username').notNull(),
   senderRole: text('sender_role').notNull().default('user'),
   message: text('message').notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+export const emailOtps = sqliteTable('email_otps', {
+  id: text('id').primaryKey(),
+  email: text('email').notNull(),
+  codeHash: text('code_hash').notNull(),
+  purpose: text('purpose', { enum: ['login', 'register'] }).notNull().default('login'),
+  attempts: integer('attempts').notNull().default(0),
+  expiresAt: integer('expires_at', { mode: 'timestamp' }).notNull(),
+  consumedAt: integer('consumed_at', { mode: 'timestamp' }),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
