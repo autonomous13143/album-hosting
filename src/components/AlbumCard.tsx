@@ -16,6 +16,8 @@ import {
   Play,
   Calendar,
 } from 'lucide-react';
+import { recordInterestTags } from '@/lib/interests';
+import { buildAlbumPath } from '@/lib/seo';
 
 export interface AlbumCardData {
   id: string;
@@ -70,6 +72,7 @@ function formatShortDate(dateInput: string | Date): string {
 
 export default function AlbumCard({ album, discreetMode = false }: AlbumCardProps) {
   const [isHovered, setIsHovered] = useState(false);
+  const [coverFailed, setCoverFailed] = useState(false);
   const [saved, setSaved] = useState(Boolean(album.isSaved));
   const [saving, setSaving] = useState(false);
   const [liked, setLiked] = useState(Boolean(album.isLiked));
@@ -85,6 +88,7 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
       const data = await res.json();
       if (res.ok) {
         setSaved(data.saved);
+        if (data.saved) recordInterestTags(album.tags, 2);
       } else {
         alert(data.error || 'Please sign in to save and bookmark albums.');
       }
@@ -104,6 +108,7 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
       if (res.ok) {
         setLiked(data.liked);
         setLikesCount(data.likeCount);
+        if (data.liked) recordInterestTags(album.tags, 2);
       }
     } catch (err) {
       console.error('Like error:', err);
@@ -115,6 +120,7 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
   const isVideoCover = album.coverMedia?.mediaType === 'video';
   const coverUrl = album.coverMedia?.posterPath || (isVideoCover ? undefined : album.coverMedia?.filePath);
   const hasVideo = album.hasVideo || isVideoCover;
+  const albumHref = buildAlbumPath({ id: album.id, slug: album.slug });
 
   return (
     <div
@@ -125,23 +131,39 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
     >
       {/* Top: Clean 3:4 Thumbnail */}
       <Link
-        href={`/albums/${album.id}`}
+        href={albumHref}
         onContextMenu={(e) => e.preventDefault()}
         className="relative w-full aspect-[3/4] block cursor-pointer select-none overflow-hidden bg-black"
       >
-        {coverUrl ? (
-          <Image
-            src={coverUrl}
-            alt={album.title}
-            fill
-            draggable={false}
-            unoptimized={album.visibility === 'unlisted'}
-            sizes="(max-width: 640px) 50vw, (max-width: 1024px) 25vw, 15vw"
-            className={`object-cover transition-all duration-300 group-hover:scale-105 pointer-events-auto ${
-              discreetMode && !isHovered ? 'blur-xl scale-110' : ''
-            }`}
-          />
-        ) : isVideoCover && album.coverMedia?.filePath ? (
+        {coverUrl && !coverFailed ? (
+          coverUrl.startsWith('http://') || coverUrl.startsWith('https://') ? (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              src={coverUrl}
+              alt={album.title}
+              loading="lazy"
+              draggable={false}
+              referrerPolicy="no-referrer"
+              onError={() => setCoverFailed(true)}
+              className={`w-full h-full object-cover transition-all duration-300 group-hover:scale-105 pointer-events-auto ${
+                discreetMode && !isHovered ? 'blur-xl scale-110' : ''
+              }`}
+            />
+          ) : (
+            <Image
+              src={coverUrl}
+              alt={album.title}
+              fill
+              draggable={false}
+              unoptimized={album.visibility === 'unlisted'}
+              sizes="(max-width: 640px) 50vw, (max-width: 1024px) 25vw, 15vw"
+              onError={() => setCoverFailed(true)}
+              className={`object-cover transition-all duration-300 group-hover:scale-105 pointer-events-auto ${
+                discreetMode && !isHovered ? 'blur-xl scale-110' : ''
+              }`}
+            />
+          )
+        ) : isVideoCover && album.coverMedia?.filePath && album.coverMedia.filePath.startsWith('/uploads/') ? (
           <video
             src={`${album.coverMedia.filePath}#t=0.5`}
             preload="metadata"
@@ -183,14 +205,14 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
         )}
 
         {/* Top-Left Translucent Like, Save & Views Pills */}
-        <div className="absolute top-2 left-2 flex items-center gap-1 z-20 pointer-events-auto">
+        <div className="absolute top-1.5 sm:top-2 left-1.5 sm:left-2 flex items-center gap-0.5 sm:gap-1 max-w-[calc(100%-52px)] z-20 pointer-events-auto">
           <button
             type="button"
             onClick={handleToggleLike}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/45 backdrop-blur-md border border-white/10 text-white/90 hover:text-pink-300 text-[11px] font-semibold transition-colors cursor-pointer"
+            className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full bg-black/45 backdrop-blur-md border border-white/10 text-white/90 hover:text-pink-300 text-[10px] sm:text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
             title={`Like (${likesCount})`}
           >
-            <Heart className={`w-3.5 h-3.5 ${liked ? 'fill-pink-500 text-pink-500' : 'text-white/90'}`} />
+            <Heart className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${liked ? 'fill-pink-500 text-pink-500' : 'text-white/90'}`} />
             {likesCount > 0 && <span>{likesCount}</span>}
           </button>
 
@@ -198,14 +220,14 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
             type="button"
             onClick={handleToggleSave}
             disabled={saving}
-            className="p-1.5 rounded-full bg-black/45 backdrop-blur-md border border-white/10 text-white/90 hover:text-pink-300 transition-colors cursor-pointer"
+            className="p-1 sm:p-1.5 rounded-full bg-black/45 backdrop-blur-md border border-white/10 text-white/90 hover:text-pink-300 transition-colors cursor-pointer shrink-0"
             title={saved ? 'Saved' : 'Save'}
           >
-            <Bookmark className={`w-3.5 h-3.5 ${saved ? 'fill-pink-500 text-pink-500' : 'text-white/90'}`} />
+            <Bookmark className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${saved ? 'fill-pink-500 text-pink-500' : 'text-white/90'}`} />
           </button>
 
-          <div className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/45 backdrop-blur-md border border-white/10 text-white/90 text-[11px] font-semibold">
-            <Eye className="w-3.5 h-3.5 text-white/80" />
+          <div className="inline-flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full bg-black/45 backdrop-blur-md border border-white/10 text-white/90 text-[10px] sm:text-[11px] font-semibold shrink-0">
+            <Eye className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white/80" />
             <span>{formatViews(album.viewCount || 0)}</span>
           </div>
         </div>
@@ -238,7 +260,7 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
 
       {/* Bottom: Info Footer Below Thumbnail */}
       <div className="p-2.5 sm:p-3 flex flex-col gap-1.5 bg-[#121216]">
-        <Link href={`/albums/${album.id}`} className="block">
+        <Link href={albumHref} className="block">
           <h3
             className="font-bold text-xs sm:text-sm text-white truncate group-hover:text-pink-300 transition-colors"
             title={album.title}
@@ -271,17 +293,17 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
 
         {album.tags && album.tags.length > 0 && (
           <div className="flex items-center gap-1 overflow-hidden pt-0.5">
-            {album.tags.slice(0, 3).map((t) => (
+            {album.tags.slice(0, 2).map((t) => (
               <span
                 key={t}
-                className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-[10px] font-medium text-zinc-300 truncate max-w-[78px]"
+                className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-[10px] font-medium text-zinc-300 truncate max-w-[96px]"
               >
                 #{t}
               </span>
             ))}
-            {album.tags.length > 3 && (
+            {album.tags.length > 2 && (
               <span className="px-1.5 py-0.5 rounded-full bg-pink-500/10 border border-pink-500/40 text-[10px] font-bold text-pink-400 shrink-0">
-                +{album.tags.length - 3}
+                +{album.tags.length - 2}
               </span>
             )}
           </div>

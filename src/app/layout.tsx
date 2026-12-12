@@ -7,6 +7,8 @@ import AgeGateModal from '@/components/AgeGateModal';
 import AnnouncementBanner from '@/components/AnnouncementBanner';
 import CaptureGuard from '@/components/CaptureGuard';
 
+import { getConfiguredSiteUrl } from '@/lib/seo';
+
 const geistSans = Geist({
   variable: '--font-geist-sans',
   subsets: ['latin'],
@@ -17,11 +19,39 @@ const geistMono = Geist_Mono({
   subsets: ['latin'],
 });
 
+const configuredSiteUrl = getConfiguredSiteUrl();
+
 export const metadata: Metadata = {
-  title: 'Album Hosting: Media Publishing & Discovery',
-  description: 'Adult media publishing and discovery with album management and moderation tools.',
+  metadataBase: new URL(configuredSiteUrl || 'http://localhost:3000'),
+  title: {
+    default: 'Album Hosting: Media Publishing & Discovery',
+    template: '%s | Album Hosting',
+  },
+  description: 'Media publishing and discovery with album management, photo galleries, and video reels.',
   icons: {
     icon: '/logo.jpg',
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      'max-image-preview': 'large',
+      'max-video-preview': -1,
+      'max-snippet': -1,
+    },
+  },
+  openGraph: {
+    type: 'website',
+    siteName: 'Album Hosting',
+    title: 'Album Hosting: Media Publishing & Discovery',
+    description: 'Media publishing and discovery with album management, photo galleries, and video reels.',
+    images: [{ url: '/logo.jpg', alt: 'Album Hosting' }],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    images: ['/logo.jpg'],
   },
 };
 
@@ -43,7 +73,7 @@ export default function RootLayout({
               try {
                 const theme = localStorage.getItem('theme');
                 document.documentElement.classList.remove('dark', 'light', 'midnight', 'velvet');
-                if (theme === 'light' || theme === 'midnight' || theme === 'velvet') {
+                if (theme === 'light' || theme === 'midnight') {
                   document.documentElement.classList.add(theme);
                 } else {
                   document.documentElement.classList.add('dark');

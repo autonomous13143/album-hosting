@@ -1,15 +1,17 @@
 import type { NextConfig } from "next";
+import { EMBED_CSP_ORIGINS } from "./src/lib/external-media";
 
 const isDev = process.env.NODE_ENV !== "production";
 
 // 'unsafe-inline' is required for Next's inline bootstrap scripts without nonce middleware;
-// 'unsafe-eval' only in dev (React refresh). Everything else is locked to same-origin.
+// 'unsafe-eval' only in dev (React refresh). Embeds are locked to EMBED_CSP_ORIGINS.
 const csp = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
+  "img-src 'self' https: data: blob:",
   "media-src 'self' blob:",
+  `frame-src 'self' ${EMBED_CSP_ORIGINS.join(" ")}`,
   "font-src 'self' data:",
   "connect-src 'self'",
   "object-src 'none'",
@@ -21,12 +23,15 @@ const csp = [
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   compress: true,
+  outputFileTracingExcludes: {
+    '*': ['./local.db*', './test.db*', './uploads/**/*', 'local.db*', 'test.db*', 'uploads/**/*'],
+  },
   async headers() {
     return [
       {
         source: '/(.*)',
         headers: [
-          { key: 'X-Robots-Tag', value: 'noarchive, noimageindex' },
+          { key: 'X-Robots-Tag', value: 'noarchive' },
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },

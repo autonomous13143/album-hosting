@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
-import { albums, albumItems, posts, mediaAssets, users } from '@/db/schema';
-import { eq, inArray, and, desc, sql } from 'drizzle-orm';
+import { albums, albumItems, posts, mediaAssets, users, likes, savedAlbums } from '@/db/schema';
+import { eq, inArray, and, desc, sql, like } from 'drizzle-orm';
 import {
   getCurrentUser,
   canManageContent,
@@ -10,15 +10,75 @@ import {
   canBypassPrivatePin,
   verifyPassword,
   setAlbumAccessCookie,
+  getClientIp,
 } from '@/lib/auth';
+import crypto from 'crypto';
 import { checkRateLimit, createRateLimitResponse, isPinLocked, recordPinFailure, pinLockedResponse } from '@/lib/ratelimit';
 import { collectAlbumFiles, collectMediaFiles, removeFiles } from '@/lib/purge';
-import { canViewRestrictedAlbum, getAlbumRestriction } from '@/lib/album-restrictions';
+import { canViewRestrictedAlbum, getAlbumRestriction, getRestrictedMediaModeratorsMap } from '@/lib/album-restrictions';
 import { recordAlbumViewBuffered, getPendingViewCount } from '@/lib/view-buffer';
-import { invalidateCachePrefix } from '@/lib/cache';
+import { getCached, setCached, invalidateCachePrefix } from '@/lib/cache';
+import { parseAlbumIdentifier } from '@/lib/seo';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
+}
+
+async function getCachedConnectedAlbums(albumId: string, connectedAlbumIdsRaw: string) {
+  const cacheKey = `connected:${albumId}:${connectedAlbumIdsRaw}`;
+  const cached = getCached<Array<{ id: string; title: string; slug: string; type: string; coverUrl: string; mediaCount: number }>>(cacheKey);
+  if (cached) return cached;
+
+  let connectedAlbumsList: Array<{ id: string; title: string; slug: string; type: string; coverUrl: string; mediaCount: number }> = [];
+  try {
+    const rawIds: string[] = JSON.parse(connectedAlbumIdsRaw);
+    if (Array.isArray(rawIds) && rawIds.length > 0) {
+      const matched = await db
+        .select({
+          id: albums.id,
+          title: albums.title,
+          slug: albums.slug,
+          type: albums.type,
+        })
+        .from(albums)
+        .where(and(inArray(albums.id, rawIds), eq(albums.status, 'approved'), eq(albums.visibility, 'public')));
+
+      connectedAlbumsList = await Promise.all(
+        matched.map(async (c) => {
+          const cover = await db
+            .select({
+              posterPath: mediaAssets.posterPath,
+              mediaType: mediaAssets.mediaType,
+              filePath: mediaAssets.filePath,
+            })
+            .from(mediaAssets)
+            .innerJoin(posts, eq(mediaAssets.postId, posts.id))
+            .where(and(eq(mediaAssets.albumId, c.id), sql`${posts.status} NOT IN ('restricted', 'rejected')`))
+            .orderBy(desc(mediaAssets.createdAt))
+            .limit(1);
+
+          const countResult = await db
+            .select({ count: sql<number>`count(*)` })
+            .from(mediaAssets)
+            .innerJoin(posts, eq(mediaAssets.postId, posts.id))
+            .where(and(eq(mediaAssets.albumId, c.id), sql`${posts.status} NOT IN ('restricted', 'rejected')`));
+
+          return {
+            id: c.id,
+            title: c.title,
+            slug: c.slug,
+            type: c.type,
+            mediaCount: countResult[0]?.count || 0,
+            coverUrl: cover[0]?.posterPath || (cover[0]?.mediaType === 'image' ? cover[0].filePath : '/default-cover.jpg'),
+          };
+        })
+      );
+    }
+    setCached(cacheKey, connectedAlbumsList, 30_000);
+  } catch {
+    // safe fallback
+  }
+  return connectedAlbumsList;
 }
 
 export async function GET(request: Request, { params }: RouteParams) {
@@ -29,49 +89,72 @@ export async function GET(request: Request, { params }: RouteParams) {
     }
 
     await ensureDbInitialized();
-    const { id } = await params;
+    const { id: rawParam } = await params;
+    const parsedIdentifier = parseAlbumIdentifier(rawParam);
     const user = await getCurrentUser();
     const { searchParams } = new URL(request.url);
     const pin = searchParams.get('pin') || request.headers.get('x-album-pin');
 
-    const albumResults = await db
-      .select({
-        id: albums.id,
-        userId: albums.userId,
-        title: albums.title,
-        description: albums.description,
-        type: albums.type,
-        status: albums.status,
-        visibility: albums.visibility,
-        pinHash: albums.pinHash,
-        deletedAt: albums.deletedAt,
-        coverMediaId: albums.coverMediaId,
-        autoDeleteAt: albums.autoDeleteAt,
-        stagingReleaseAt: albums.stagingReleaseAt,
-        viewCount: albums.viewCount,
-        likeCount: albums.likeCount,
-        createdAt: albums.createdAt,
-        updatedAt: albums.updatedAt,
-        tags: albums.tags,
-        connectedAlbumIds: albums.connectedAlbumIds,
-        author: {
+    const albumSelect = {
+      id: albums.id,
+      userId: albums.userId,
+      title: albums.title,
+      slug: albums.slug,
+      description: albums.description,
+      type: albums.type,
+      status: albums.status,
+      visibility: albums.visibility,
+      pinHash: albums.pinHash,
+      deletedAt: albums.deletedAt,
+      coverMediaId: albums.coverMediaId,
+      autoDeleteAt: albums.autoDeleteAt,
+      stagingReleaseAt: albums.stagingReleaseAt,
+      viewCount: albums.viewCount,
+      likeCount: albums.likeCount,
+      createdAt: albums.createdAt,
+      updatedAt: albums.updatedAt,
+      tags: albums.tags,
+      connectedAlbumIds: albums.connectedAlbumIds,
+      author: {
+        id: users.id,
+        username: users.username,
+        role: users.role,
+        isModHighlighted: users.isModHighlighted,
+      },
+    };
 
-          id: users.id,
-          username: users.username,
-          role: users.role,
-          isModHighlighted: users.isModHighlighted,
-        },
-      })
+    let albumResults = await db
+      .select(albumSelect)
       .from(albums)
       .innerJoin(users, eq(albums.userId, users.id))
-      .where(eq(albums.id, id))
+      .where(eq(albums.id, parsedIdentifier.raw))
       .limit(1);
+
+    if (albumResults.length === 0 && parsedIdentifier.idPrefix) {
+      albumResults = await db
+        .select(albumSelect)
+        .from(albums)
+        .innerJoin(users, eq(albums.userId, users.id))
+        .where(like(albums.id, `${parsedIdentifier.idPrefix}%`))
+        .limit(1);
+    }
+
+    if (albumResults.length === 0) {
+      albumResults = await db
+        .select(albumSelect)
+        .from(albums)
+        .innerJoin(users, eq(albums.userId, users.id))
+        .where(eq(albums.slug, parsedIdentifier.raw))
+        .orderBy(desc(albums.createdAt))
+        .limit(1);
+    }
 
     if (albumResults.length === 0) {
       return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
     }
 
     const album = albumResults[0];
+    const id = album.id;
     if (album.deletedAt && !isAdmin(user)) {
       return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
     }
@@ -217,6 +300,7 @@ export async function GET(request: Request, { params }: RouteParams) {
           description: posts.description,
           mediaType: posts.mediaType,
           status: posts.status,
+          restrictionNotes: posts.restrictionNotes,
         },
       })
       .from(albumItems)
@@ -225,10 +309,11 @@ export async function GET(request: Request, { params }: RouteParams) {
       .orderBy(albumItems.displayOrder);
 
     const postIds = dbItems.map((item) => item.post.id);
-    let mediaList: Array<Pick<typeof mediaAssets.$inferSelect, 'id' | 'postId' | 'mediaType' | 'filePath' | 'posterPath' | 'originalName' | 'formattedName' | 'mimeType' | 'fileSize' | 'width' | 'height' | 'duration' | 'exifStripped' | 'createdAt'>> = [];
+    let mediaList: Array<Pick<typeof mediaAssets.$inferSelect, 'id' | 'postId' | 'mediaType' | 'sourceType' | 'filePath' | 'posterPath' | 'originalName' | 'formattedName' | 'mimeType' | 'fileSize' | 'width' | 'height' | 'duration' | 'exifStripped' | 'createdAt'>> = [];
     if (postIds.length > 0) {
       mediaList = await db.select({
         id: mediaAssets.id, postId: mediaAssets.postId, mediaType: mediaAssets.mediaType,
+        sourceType: mediaAssets.sourceType,
         filePath: mediaAssets.filePath, posterPath: mediaAssets.posterPath,
         originalName: mediaAssets.originalName, formattedName: mediaAssets.formattedName,
         mimeType: mediaAssets.mimeType, fileSize: mediaAssets.fileSize, width: mediaAssets.width,
@@ -237,10 +322,36 @@ export async function GET(request: Request, { params }: RouteParams) {
       }).from(mediaAssets).where(inArray(mediaAssets.postId, postIds));
     }
 
-    const items = dbItems.map((item) => ({
-      ...item,
-      media: mediaList.filter((m) => m.postId === item.post.id),
-    }));
+    const restrictedPostIds = dbItems
+      .filter((item) => item.post.status === 'restricted')
+      .map((item) => item.post.id);
+    const restrictedMediaIds = mediaList
+      .filter((m) => m.postId && restrictedPostIds.includes(m.postId))
+      .map((m) => m.id);
+    const restrictModMap = await getRestrictedMediaModeratorsMap(restrictedMediaIds, restrictedPostIds);
+    const isStaffViewer = canModerate(user);
+
+    const items = dbItems
+      .filter((item) => {
+        if (item.post.status === 'rejected') return isOwner || isStaffViewer;
+        if (item.post.status !== 'restricted' || album.status === 'restricted') return true;
+        const itemMedia = mediaList.filter((m) => m.postId === item.post.id);
+        const modId =
+          restrictModMap.get(item.post.id) ||
+          itemMedia.map((m) => restrictModMap.get(m.id)).find(Boolean);
+        return canViewRestrictedAlbum(user, album.userId, modId);
+      })
+      .map((item) => ({
+        ...item,
+        isRestricted: item.post.status === 'restricted',
+        media: mediaList
+          .filter((m) => m.postId === item.post.id)
+          .map((m) => ({
+            ...m,
+            isRestricted: item.post.status === 'restricted',
+            restrictionNotes: item.post.restrictionNotes || null,
+          })),
+      }));
 
     // Exclude pinHash from client response for security
     const safeAlbum = { ...album };
@@ -257,49 +368,27 @@ export async function GET(request: Request, { params }: RouteParams) {
 
     let connectedAlbumsList: Array<{ id: string; title: string; slug: string; type: string; coverUrl: string; mediaCount: number }> = [];
     if (album.connectedAlbumIds) {
-      try {
-        const rawIds: string[] = JSON.parse(album.connectedAlbumIds);
-        if (Array.isArray(rawIds) && rawIds.length > 0) {
-          const matched = await db
-            .select({
-              id: albums.id,
-              title: albums.title,
-              slug: albums.slug,
-              type: albums.type,
-              status: albums.status,
-            })
-            .from(albums)
-            .where(and(inArray(albums.id, rawIds), eq(albums.status, 'approved'), eq(albums.visibility, 'public')));
-
-          connectedAlbumsList = await Promise.all(
-            matched.map(async (c) => {
-              const cover = await db
-                .select()
-                .from(mediaAssets)
-                .where(eq(mediaAssets.albumId, c.id))
-                .orderBy(desc(mediaAssets.createdAt))
-                .limit(1);
-
-              const countResult = await db
-                .select({ count: sql<number>`count(*)` })
-                .from(mediaAssets)
-                .where(eq(mediaAssets.albumId, c.id));
-
-              return {
-                id: c.id,
-                title: c.title,
-                slug: c.slug,
-                type: c.type,
-                mediaCount: countResult[0]?.count || 0,
-                coverUrl: cover[0]?.posterPath || (cover[0]?.mediaType === 'image' ? cover[0].filePath : '/default-cover.jpg'),
-              };
-            })
-          );
-        }
-      } catch {
-        // safe fallback
-      }
+      connectedAlbumsList = await getCachedConnectedAlbums(id, album.connectedAlbumIds);
     }
+
+    const viewerHash = crypto.createHash('sha256')
+      .update(`album_like_${getClientIp(request)}_${request.headers.get('user-agent') || 'unknown'}`)
+      .digest('hex');
+
+    const [likeMatch, saveMatch] = await Promise.all([
+      db
+        .select({ id: likes.id })
+        .from(likes)
+        .where(and(eq(likes.albumId, id), user ? eq(likes.userId, user.userId) : eq(likes.sessionHash, viewerHash)))
+        .limit(1),
+      user
+        ? db
+            .select({ id: savedAlbums.id })
+            .from(savedAlbums)
+            .where(and(eq(savedAlbums.albumId, id), eq(savedAlbums.userId, user.userId)))
+            .limit(1)
+        : Promise.resolve([]),
+    ]);
 
     return NextResponse.json({
       album: {
@@ -311,6 +400,8 @@ export async function GET(request: Request, { params }: RouteParams) {
         adminBypassed,
         canViewRestrictedContent,
         restrictedReason: restriction?.reason || null,
+        likedByMe: likeMatch.length > 0,
+        savedByMe: saveMatch.length > 0,
         items,
       },
     }, { headers: { 'Cache-Control': 'private, no-store' } });
@@ -359,6 +450,10 @@ export async function DELETE(request: Request, { params }: RouteParams) {
       const filesToRemove = await collectAlbumFiles(id);
       await db.delete(albums).where(eq(albums.id, id));
       await removeFiles(filesToRemove);
+      invalidateCachePrefix('albums:');
+      invalidateCachePrefix('reels:');
+      invalidateCachePrefix('uploads-acl:');
+      invalidateCachePrefix('recommended:');
       return NextResponse.json({ success: true, message: 'Album permanently deleted.' });
     }
 
@@ -368,6 +463,8 @@ export async function DELETE(request: Request, { params }: RouteParams) {
       .where(eq(albums.id, id));
     invalidateCachePrefix('albums:');
     invalidateCachePrefix('reels:');
+    invalidateCachePrefix('uploads-acl:');
+    invalidateCachePrefix('recommended:');
     return NextResponse.json({ success: true, message: 'Album moved to Recycle Bin.' });
   } catch (error) {
     console.error('Delete album error:', error);
@@ -523,6 +620,10 @@ export async function PATCH(request: Request, { params }: RouteParams) {
     }
 
     await db.update(albums).set(updates).where(eq(albums.id, id));
+    invalidateCachePrefix('albums:');
+    invalidateCachePrefix('reels:');
+    invalidateCachePrefix('uploads-acl:');
+    invalidateCachePrefix('recommended:');
 
     return NextResponse.json({ success: true, message: 'Album updated successfully.' });
   } catch (error) {
