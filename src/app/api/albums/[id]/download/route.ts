@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
-import { albums, albumItems, mediaAssets } from '@/db/schema';
+import { albums, albumItems, mediaAssets, posts } from '@/db/schema';
 import { eq, inArray } from 'drizzle-orm';
 import { getCurrentUser, canModerate, canBypassPrivatePin, isAdmin, verifyPassword } from '@/lib/auth';
 import { isPinLocked, recordPinFailure, pinLockedResponse } from '@/lib/ratelimit';
@@ -9,7 +9,7 @@ import fs from 'fs';
 import JSZip from 'jszip';
 import { Readable } from 'stream';
 import { UPLOAD_DIR } from '@/lib/storage';
-import { canViewRestrictedAlbum, getAlbumRestriction } from '@/lib/album-restrictions';
+import { canViewRestrictedAlbum, getAlbumRestriction, getRestrictedMediaModeratorsMap } from '@/lib/album-restrictions';
 import { getSiteSettings } from '@/lib/site-settings';
 
 interface RouteParams {
@@ -81,21 +81,38 @@ export async function GET(request: Request, { params }: RouteParams) {
       }
     }
 
-    // Fetch media items
+    // Fetch media items & filter out individually restricted posts
     const dbItems = await db
       .select({
         postId: albumItems.postId,
         displayOrder: albumItems.displayOrder,
+        postStatus: posts.status,
       })
       .from(albumItems)
+      .innerJoin(posts, eq(albumItems.postId, posts.id))
       .where(eq(albumItems.albumId, id))
       .orderBy(albumItems.displayOrder);
 
     const postIds = dbItems.map((i) => i.postId);
-    let mediaList: (typeof mediaAssets.$inferSelect)[] = [];
+    let rawMediaList: (typeof mediaAssets.$inferSelect)[] = [];
     if (postIds.length > 0) {
-      mediaList = await db.select().from(mediaAssets).where(inArray(mediaAssets.postId, postIds));
+      rawMediaList = await db.select().from(mediaAssets).where(inArray(mediaAssets.postId, postIds));
     }
+
+    const restrictedPostIds = dbItems.filter((i) => i.postStatus === 'restricted').map((i) => i.postId);
+    const restrictedMediaIds = rawMediaList
+      .filter((m) => m.postId && restrictedPostIds.includes(m.postId))
+      .map((m) => m.id);
+    const restrictModMap = await getRestrictedMediaModeratorsMap(restrictedMediaIds, restrictedPostIds);
+    const postStatusMap = new Map(dbItems.map((i) => [i.postId, i.postStatus]));
+
+    const mediaList = rawMediaList.filter((m) => {
+      const pStatus = m.postId ? postStatusMap.get(m.postId) : 'approved';
+      if (pStatus === 'rejected') return isOwner || isAdmin(user);
+      if (pStatus !== 'restricted' || album.status === 'restricted') return true;
+      const modId = (m.postId ? restrictModMap.get(m.postId) : undefined) || restrictModMap.get(m.id);
+      return canViewRestrictedAlbum(user, album.userId, modId);
+    });
 
     if (mediaList.length === 0) {
       return NextResponse.json({ error: 'No media items found in this album.' }, { status: 404 });
@@ -106,6 +123,9 @@ export async function GET(request: Request, { params }: RouteParams) {
       const target = mediaList.find((m) => m.id === mediaId);
       if (!target) {
         return NextResponse.json({ error: 'Media item not found in this album.' }, { status: 404 });
+      }
+      if (target.sourceType && target.sourceType !== 'upload') {
+        return NextResponse.json({ error: 'External embedded media cannot be downloaded from local disk.' }, { status: 400 });
       }
       const diskPath = path.join(UPLOAD_DIR, path.basename(target.filePath));
       if (!fs.existsSync(diskPath)) {
@@ -141,34 +161,40 @@ export async function GET(request: Request, { params }: RouteParams) {
       }
     };
 
-    const zip = new JSZip();
-    const albumSlug = album.slug || 'album';
+    try {
+      const zip = new JSZip();
+      const albumSlug = album.slug || 'album';
 
-    for (let i = 0; i < mediaList.length; i++) {
-      const m = mediaList[i];
-      const diskPath = path.join(UPLOAD_DIR, path.basename(m.filePath));
+      for (let i = 0; i < mediaList.length; i++) {
+        const m = mediaList[i];
+        if (m.sourceType && m.sourceType !== 'upload') continue;
+        const diskPath = path.join(UPLOAD_DIR, path.basename(m.filePath));
 
-      if (fs.existsSync(diskPath)) {
-        const ext = path.extname(diskPath) || (m.mediaType === 'video' ? '.mp4' : '.jpg');
-        const filename = m.formattedName || `${albumSlug}_${String(i + 1).padStart(2, '0')}${ext}`;
-        zip.file(filename, fs.createReadStream(diskPath), { compression: 'STORE' });
+        if (fs.existsSync(diskPath)) {
+          const ext = path.extname(diskPath) || (m.mediaType === 'video' ? '.mp4' : '.jpg');
+          const filename = m.formattedName || `${albumSlug}_${String(i + 1).padStart(2, '0')}${ext}`;
+          zip.file(filename, fs.createReadStream(diskPath), { compression: 'STORE' });
+        }
       }
+
+      const safeFilename = `${albumSlug.replace(/[^a-zA-Z0-9_-]/g, '_')}-media.zip`;
+      const nodeStream = zip.generateNodeStream({ streamFiles: true, compression: 'STORE' });
+      nodeStream.once('end', releaseZip);
+      nodeStream.once('close', releaseZip);
+      nodeStream.once('error', releaseZip);
+
+      return new NextResponse(Readable.toWeb(nodeStream as unknown as Readable) as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': `attachment; filename="${safeFilename}"`,
+          'Cache-Control': 'private, no-store',
+        },
+      });
+    } catch (zipErr) {
+      releaseZip();
+      throw zipErr;
     }
-
-    const safeFilename = `${albumSlug.replace(/[^a-zA-Z0-9_-]/g, '_')}-media.zip`;
-    const nodeStream = zip.generateNodeStream({ streamFiles: true, compression: 'STORE' });
-    nodeStream.once('end', releaseZip);
-    nodeStream.once('close', releaseZip);
-    nodeStream.once('error', releaseZip);
-
-    return new NextResponse(Readable.toWeb(nodeStream as unknown as Readable) as unknown as BodyInit, {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/zip',
-        'Content-Disposition': `attachment; filename="${safeFilename}"`,
-        'Cache-Control': 'private, no-store',
-      },
-    });
   } catch (error) {
     console.error('Download album zip error:', error);
     return NextResponse.json({ error: 'Failed to generate album ZIP.' }, { status: 500 });

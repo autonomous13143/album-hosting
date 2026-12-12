@@ -35,22 +35,23 @@ export async function GET() {
       // fallback
     }
 
-    // Storage calculations
+    // Storage calculations (batched parallel stat to avoid slow sequential I/O)
     let totalUploadBytes = 0;
     let totalUploadFiles = 0;
     try {
       if (fs.existsSync(UPLOAD_DIR)) {
-        const fileNames = await fs.promises.readdir(UPLOAD_DIR);
-        for (const name of fileNames) {
-          const fullPath = path.join(UPLOAD_DIR, name);
-          try {
-            const stat = await fs.promises.stat(fullPath);
-            if (stat.isFile()) {
-              totalUploadFiles++;
-              totalUploadBytes += stat.size;
-            }
-          } catch {
-            // ignore inaccessible files
+        const entries = await fs.promises.readdir(UPLOAD_DIR, { withFileTypes: true });
+        const fileNames = entries.filter((e) => e.isFile()).map((e) => e.name);
+        totalUploadFiles = fileNames.length;
+        const BATCH = 100;
+        for (let i = 0; i < fileNames.length; i += BATCH) {
+          const stats = await Promise.all(
+            fileNames.slice(i, i + BATCH).map((name) =>
+              fs.promises.stat(path.join(UPLOAD_DIR, name)).catch(() => null)
+            )
+          );
+          for (const st of stats) {
+            if (st) totalUploadBytes += st.size;
           }
         }
       }

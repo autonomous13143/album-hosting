@@ -219,7 +219,15 @@ export async function GET(request: Request) {
             }
           }
           return {
-            ...rep,
+            id: rep.id,
+            entityId: rep.entityId,
+            entityType: rep.entityType,
+            category: rep.category,
+            reason: rep.reason,
+            severity: rep.severity,
+            status: rep.status,
+            reportCount: rep.reportCount,
+            createdAt: rep.createdAt,
             album: albumInfo,
           };
         })
@@ -312,9 +320,9 @@ export async function DELETE(request: Request) {
     await ensureDbInitialized();
     const currentUser = await getCurrentUser();
 
-    if (!currentUser || !canModerate(currentUser)) {
+    if (!currentUser || !isAdmin(currentUser)) {
       return NextResponse.json(
-        { error: 'Access restricted to moderators and administrators.' },
+        { error: 'Only administrators can permanently delete reports.' },
         { status: 403 }
       );
     }

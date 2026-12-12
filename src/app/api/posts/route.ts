@@ -3,6 +3,7 @@ import { db, ensureDbInitialized } from '@/db';
 import { posts, mediaAssets, users, tags, postTags, albumItems, albums, type MediaAsset } from '@/db/schema';
 import { eq, desc, and, or, inArray } from 'drizzle-orm';
 import { getCurrentUser, canModerate, isAdmin, hashPassword } from '@/lib/auth';
+import { getSiteSettings } from '@/lib/site-settings';
 import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
 import crypto from 'crypto';
 
@@ -158,6 +159,16 @@ export async function POST(request: Request) {
     await ensureDbInitialized();
     await ensureGuestUserExists();
     const user = await getCurrentUser();
+
+    if (!canModerate(user)) {
+      const settings = await getSiteSettings();
+      if (settings.blockPublicUploads) {
+        return NextResponse.json(
+          { error: 'Public uploads are currently paused by the site administrator.' },
+          { status: 403 }
+        );
+      }
+    }
 
     const body = await request.json();
     const {

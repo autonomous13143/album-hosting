@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { albums, mediaAssets } from '@/db/schema';
-import { eq, or, sql, desc, and } from 'drizzle-orm';
+import { eq, or, sql, desc, and, isNull } from 'drizzle-orm';
 import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
 
 /**
@@ -71,6 +71,8 @@ export async function GET(request: Request) {
       .from(albums)
       .where(
         and(
+          isNull(albums.deletedAt),
+          isNull(albums.pinHash),
           eq(albums.visibility, 'public'),
           eq(albums.status, 'approved'),
           or(

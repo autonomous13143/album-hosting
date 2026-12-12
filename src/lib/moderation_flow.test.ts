@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { db, ensureDbInitialized } from '@/db';
-import { users, posts, mediaAssets } from '@/db/schema';
+import { users, posts, mediaAssets, moderationLogs } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import crypto from 'crypto';
 import {
@@ -9,6 +9,10 @@ import {
   isAdmin,
   type SessionPayload,
 } from '@/lib/auth';
+import {
+  canViewRestrictedAlbum,
+  getRestrictedMediaModeratorsMap,
+} from '@/lib/album-restrictions';
 
 describe('Moderation & RBAC Lifecycle Workflow', () => {
   let regularUser: SessionPayload;
@@ -185,5 +189,51 @@ describe('Moderation & RBAC Lifecycle Workflow', () => {
     expect(canManageContent(regularUser, regularUser.userId)).toBe(true);
     expect(canManageContent(regularUser, otherUser.userId)).toBe(false);
     expect(canManageContent(adminUser, otherUser.userId)).toBe(true);
+  });
+
+  it('isolates single and bulk restricted media items strictly to restricting mod, owner, and admin', async () => {
+    const mediaIdA = crypto.randomUUID();
+    const mediaIdB = crypto.randomUUID();
+    const postIdA = crypto.randomUUID();
+    const postIdB = crypto.randomUUID();
+    const otherMod: SessionPayload = {
+      userId: crypto.randomUUID(),
+      email: 'other_mod@test.local',
+      username: 'other_mod',
+      role: 'moderator',
+    };
+
+    await db.insert(moderationLogs).values([
+      {
+        id: crypto.randomUUID(),
+        entityId: mediaIdA,
+        entityType: 'media',
+        moderatorId: modUser.userId,
+        action: 'restrict',
+        reason: 'Policy Violation A',
+        createdAt: new Date(),
+      },
+      {
+        id: crypto.randomUUID(),
+        entityId: mediaIdB,
+        entityType: 'media',
+        moderatorId: modUser.userId,
+        action: 'restrict',
+        reason: 'Policy Violation B',
+        createdAt: new Date(),
+      },
+    ]);
+
+    const modMap = await getRestrictedMediaModeratorsMap([mediaIdA, mediaIdB], [postIdA, postIdB]);
+    expect(modMap.get(mediaIdA)).toBe(modUser.userId);
+    expect(modMap.get(mediaIdB)).toBe(modUser.userId);
+
+    // Restricting moderator, owner, and admin can see; other moderators & regular users cannot
+    expect(canViewRestrictedAlbum(modUser, regularUser.userId, modMap.get(mediaIdA))).toBe(true);
+    expect(canViewRestrictedAlbum(regularUser, regularUser.userId, modMap.get(mediaIdA))).toBe(true);
+    expect(canViewRestrictedAlbum(adminUser, regularUser.userId, modMap.get(mediaIdA))).toBe(true);
+    expect(canViewRestrictedAlbum(otherMod, regularUser.userId, modMap.get(mediaIdA))).toBe(false);
+    expect(canViewRestrictedAlbum(otherUser, regularUser.userId, modMap.get(mediaIdA))).toBe(false);
+    expect(canViewRestrictedAlbum(null, regularUser.userId, modMap.get(mediaIdA))).toBe(false);
   });
 });

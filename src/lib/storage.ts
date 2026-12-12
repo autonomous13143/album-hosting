@@ -46,6 +46,7 @@ export interface SavedFileResult {
   formattedName: string;
   mimeType: string;
   fileSize: number;
+  fileHash: string;
   mediaType: 'image' | 'video';
   exifStripped: boolean;
 }
@@ -373,6 +374,7 @@ export async function saveUploadedStream(
   const targetDiskPath = path.join(UPLOAD_DIR, uniqueDiskFilename);
   let exifStripped = false;
   let fileSize = 0;
+  let fileHash = '';
 
   if (mediaType === 'image') {
     // Images are capped at 5 MB: buffer them so EXIF can be stripped before touching disk.
@@ -387,6 +389,7 @@ export async function saveUploadedStream(
     const stripResult = stripExif(buffer, realMime);
     exifStripped = stripResult.stripped;
     fileSize = stripResult.buffer.length;
+    fileHash = crypto.createHash('sha256').update(stripResult.buffer).digest('hex');
     try {
       await fs.promises.writeFile(targetDiskPath, stripResult.buffer);
     } catch (err) {
@@ -395,16 +398,21 @@ export async function saveUploadedStream(
     }
   } else {
     // Videos can be up to 200 MB: stream to disk, never hold the whole file in memory.
+    const hasher = crypto.createHash('sha256');
     try {
       const limiter = new Transform({
         transform(chunk: Buffer, _encoding, callback) {
           fileSize += chunk.length;
           if (fileSize > MAX_VIDEO_SIZE) callback(new Error('Video exceeds maximum allowed size of 200MB.'));
-          else callback(null, chunk);
+          else {
+            hasher.update(chunk);
+            callback(null, chunk);
+          }
         },
       });
       await pipeline(Readable.from(withPrefix()), limiter, fs.createWriteStream(targetDiskPath));
       if (fileSize !== declaredSize) throw new Error('Upload size did not match the declared file size.');
+      fileHash = hasher.digest('hex');
     } catch (err) {
       await fs.promises.unlink(targetDiskPath).catch(() => {});
       throw err;
@@ -424,6 +432,7 @@ export async function saveUploadedStream(
     formattedName,
     mimeType: realMime,
     fileSize,
+    fileHash,
     mediaType,
     exifStripped,
   };
@@ -437,8 +446,40 @@ export async function saveUploadedFile(
   return saveUploadedStream(file.stream(), file.name, file.type, file.size, albumTitle, index);
 }
 
+export async function saveThumbnailFromBuffer(
+  buffer: Buffer,
+  baseName = 'external'
+): Promise<string | null> {
+  if (!buffer || buffer.length === 0 || buffer.length > MAX_IMAGE_SIZE) return null;
+  const realMime = sniffMime(buffer);
+  if (!realMime || !ALLOWED_IMAGE_TYPES.includes(realMime)) return null;
+
+  ensureUploadDirExists();
+  const ext = EXT_BY_MIME[realMime] || '.jpg';
+  const safeBase = baseName.toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 40) || 'external';
+  const uniqueId = `${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+  const rawFilename = `${uniqueId}_${safeBase}${ext}`;
+  const rawDiskPath = path.join(UPLOAD_DIR, rawFilename);
+  const thumbFilename = `${uniqueId}_${safeBase}_thumb.jpg`;
+  const thumbDiskPath = path.join(UPLOAD_DIR, thumbFilename);
+
+  const { buffer: cleanBuffer } = stripExif(buffer, realMime);
+  await fs.promises.writeFile(rawDiskPath, cleanBuffer);
+
+  const converted = await createCoverFrame(rawDiskPath, thumbDiskPath, 'image');
+  if (converted) {
+    await fs.promises.unlink(rawDiskPath).catch(() => {});
+    return `/uploads/${thumbFilename}`;
+  }
+
+  return `/uploads/${rawFilename}`;
+}
+
 export async function deleteUploadedFile(publicPath: string): Promise<boolean> {
   try {
+    if (!publicPath || publicPath.startsWith('http://') || publicPath.startsWith('https://')) {
+      return false;
+    }
     const filename = path.basename(publicPath);
     const targetDiskPath = path.join(UPLOAD_DIR, filename);
     if (fs.existsSync(targetDiskPath)) {

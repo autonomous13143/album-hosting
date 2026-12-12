@@ -10,7 +10,12 @@ export async function GET() {
     return NextResponse.json(settings);
   } catch (error) {
     console.error('Settings GET error:', error);
-    return NextResponse.json({ disableDownloads: false, blockCapture: false });
+    return NextResponse.json({
+      disableDownloads: false,
+      blockCapture: false,
+      blockPublicUploads: false,
+      showAds: false,
+    });
   }
 }
 
@@ -24,6 +29,8 @@ export async function POST(request: Request) {
     const updated = await updateSiteSettings({
       ...(typeof body.disableDownloads === 'boolean' ? { disableDownloads: body.disableDownloads } : {}),
       ...(typeof body.blockCapture === 'boolean' ? { blockCapture: body.blockCapture } : {}),
+      ...(typeof body.blockPublicUploads === 'boolean' ? { blockPublicUploads: body.blockPublicUploads } : {}),
+      ...(typeof body.showAds === 'boolean' ? { showAds: body.showAds } : {}),
     });
     return NextResponse.json({ success: true, ...updated });
   } catch (error) {

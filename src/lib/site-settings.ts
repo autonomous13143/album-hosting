@@ -3,6 +3,8 @@ import { client, ensureDbInitialized } from '@/db';
 export interface SiteSettings {
   disableDownloads: boolean;
   blockCapture: boolean;
+  blockPublicUploads: boolean;
+  showAds: boolean;
 }
 
 let tableReady = false;
@@ -30,6 +32,8 @@ export async function getSiteSettings(): Promise<SiteSettings> {
   return {
     disableDownloads: map.get('disable_downloads') === 'true',
     blockCapture: map.get('block_capture') === 'true',
+    blockPublicUploads: map.get('block_public_uploads') === 'true',
+    showAds: map.get('show_ads') === 'true',
   };
 }
 
@@ -48,6 +52,20 @@ export async function updateSiteSettings(partial: Partial<SiteSettings>): Promis
       sql: `INSERT INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
       args: ['block_capture', partial.blockCapture ? 'true' : 'false', now],
+    });
+  }
+  if (typeof partial.blockPublicUploads === 'boolean') {
+    await client.execute({
+      sql: `INSERT INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      args: ['block_public_uploads', partial.blockPublicUploads ? 'true' : 'false', now],
+    });
+  }
+  if (typeof partial.showAds === 'boolean') {
+    await client.execute({
+      sql: `INSERT INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      args: ['show_ads', partial.showAds ? 'true' : 'false', now],
     });
   }
   return getSiteSettings();

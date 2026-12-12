@@ -4,6 +4,7 @@ interface PresenceEntry {
 }
 
 const PRESENCE_TTL_MS = 60_000;
+const MAX_PRESENCE_SESSIONS = 20_000;
 const sessions = new Map<string, PresenceEntry>();
 
 function pruneStale(now: number) {
@@ -12,12 +13,21 @@ function pruneStale(now: number) {
       sessions.delete(id);
     }
   }
+  while (sessions.size >= MAX_PRESENCE_SESSIONS) {
+    const oldest = sessions.keys().next().value;
+    if (!oldest) break;
+    sessions.delete(oldest);
+  }
 }
 
 export function recordPresence(sessionId: string, albumId: string | null) {
   const now = Date.now();
-  pruneStale(now);
+  if (sessions.size >= MAX_PRESENCE_SESSIONS) {
+    pruneStale(now);
+  }
   if (sessionId) {
+    // Refresh insertion order for bounded LRU eviction
+    sessions.delete(sessionId);
     sessions.set(sessionId, { albumId: albumId || null, lastSeen: now });
   }
   return getPresenceCounts(albumId);

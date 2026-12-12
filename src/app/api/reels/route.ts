@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
-import { albums, mediaAssets, users, likes, comments } from '@/db/schema';
-import { and, asc, desc, eq, gt, inArray, isNull, or, count } from 'drizzle-orm';
+import { albums, mediaAssets, posts, users, likes, comments } from '@/db/schema';
+import { and, asc, desc, eq, gt, inArray, isNull, ne, or, count } from 'drizzle-orm';
 import { getCurrentUser, getClientIp } from '@/lib/auth';
 import { getCached, setCached } from '@/lib/cache';
 import crypto from 'crypto';
@@ -62,14 +62,17 @@ export async function GET(request: Request) {
         })
         .from(mediaAssets)
         .innerJoin(albums, eq(mediaAssets.albumId, albums.id))
+        .leftJoin(posts, eq(mediaAssets.postId, posts.id))
         .leftJoin(users, eq(albums.userId, users.id))
         .where(
           and(
             eq(mediaAssets.mediaType, 'video'),
+            eq(mediaAssets.sourceType, 'upload'),
             isNull(albums.deletedAt),
             eq(albums.visibility, 'public'),
             isNull(albums.pinHash),
             eq(albums.status, 'approved'),
+            or(isNull(posts.id), and(ne(posts.status, 'restricted'), ne(posts.status, 'rejected'))),
             or(isNull(albums.autoDeleteAt), gt(albums.autoDeleteAt, now)),
             albumIdParam ? eq(albums.id, albumIdParam) : undefined
           )

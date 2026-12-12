@@ -10,7 +10,7 @@ const rateLimitStore = new Map<string, RateLimitRecord>();
 
 // Cleanup stale entries every 5 minutes to prevent memory leaks
 if (typeof setInterval !== 'undefined') {
-  setInterval(() => {
+  const cleanupTimer = setInterval(() => {
     const now = Date.now();
     for (const [key, record] of rateLimitStore.entries()) {
       record.timestamps = record.timestamps.filter((ts) => now - ts < 60_000);
@@ -19,12 +19,16 @@ if (typeof setInterval !== 'undefined') {
       }
     }
   }, 5 * 60_000);
+  if (typeof cleanupTimer.unref === 'function') {
+    cleanupTimer.unref();
+  }
 }
 
-export type RateLimitType = 'api' | 'auth' | 'upload' | 'dmca' | 'chat';
+export type RateLimitType = 'api' | 'auth' | 'upload' | 'dmca' | 'chat' | 'media';
 
 const LIMITS: Record<RateLimitType, { max: number; windowMs: number }> = {
-  api: { max: 120, windowMs: 60_000 },      // 120 requests/min for browsing
+  api: { max: 300, windowMs: 60_000 },      // 300 requests/min accommodates heavy browsing & shared NAT IPs
+  media: { max: 300, windowMs: 60_000 },    // 300 requests/min accommodates gallery grids & video Range chunks
   auth: { max: 15, windowMs: 60_000 },      // 15 requests/min for login/register (brute-force defense)
   upload: { max: 120, windowMs: 60_000 },   // Allows large multi-file albums while limiting cheap request floods.
   dmca: { max: 25, windowMs: 60_000 },      // 25 statutory actions/min
@@ -37,10 +41,82 @@ const DISALLOWED_SCRAPER_BOTS = [
   'aiohttp',
   'httpx',
   'python-urllib',
+  'python-requests',
   'go-http-client',
   'headlesschrome',
   'phantomjs',
+  'curl/',
+  'wget/',
+  'libwww-perl',
+  'mechanize',
+  'colly',
 ];
+
+const SEARCH_ENGINE_BOTS = [
+  'googlebot',
+  'googlebot-image',
+  'googlebot-video',
+  'bingbot',
+  'bingpreview',
+  'duckduckbot',
+  'yandexbot',
+  'applebot',
+  'slurp',
+];
+
+export function isSearchEngineBot(userAgent: string): boolean {
+  const ua = userAgent.toLowerCase();
+  return SEARCH_ENGINE_BOTS.some((bot) => ua.includes(bot));
+}
+
+const SEARCH_REFERER_HOSTS = [
+  'bing.com',
+  'duckduckgo.com',
+  'yahoo.com',
+  'ecosia.org',
+  'startpage.com',
+  'baidu.com',
+];
+
+/**
+ * Blocks third-party hotlink embeds on full-resolution media while allowing
+ * same-origin browsing, search engine previews, direct crawler hits, and thumbnails.
+ */
+export function isAllowedMediaReferer(request: Request, fileName: string, configuredSiteOrigin?: string | null): boolean {
+  if (fileName.includes('_thumb.')) return true;
+
+  const secFetchSite = (request.headers.get('sec-fetch-site') || '').toLowerCase();
+  if (secFetchSite === 'same-origin' || secFetchSite === 'none') return true;
+
+  const referer = request.headers.get('referer');
+  if (!referer) return true;
+
+  try {
+    const refHost = new URL(referer).hostname.toLowerCase();
+    const requestHostHeader = (request.headers.get('x-forwarded-host') || request.headers.get('host') || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const requestHostname = requestHostHeader.replace(/:\d+$/, '');
+
+    if (requestHostname && refHost === requestHostname) return true;
+
+    if (configuredSiteOrigin) {
+      const configuredHost = new URL(configuredSiteOrigin).hostname.toLowerCase();
+      if (refHost === configuredHost) return true;
+    }
+
+    if (refHost.startsWith('google.') || refHost.includes('.google.') || refHost.startsWith('yandex.') || refHost.includes('.yandex.')) {
+      return true;
+    }
+    if (SEARCH_REFERER_HOSTS.some((domain) => refHost === domain || refHost.endsWith(`.${domain}`))) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 export interface RateLimitResult {
   success: boolean;
@@ -57,9 +133,11 @@ export function checkRateLimit(request: Request, type: RateLimitType = 'api'): R
   const ip = getClientIp(request);
   const userAgent = (request.headers.get('user-agent') || '').toLowerCase();
 
-  // Basic headless bot detection for scraping resistance on sensitive APIs
-  const isAggressiveScraper = DISALLOWED_SCRAPER_BOTS.some((bot) => userAgent.includes(bot));
-  if (isAggressiveScraper && (type === 'upload' || type === 'auth' || type === 'dmca')) {
+  // Basic headless bot detection for scraping resistance on sensitive & public bulk endpoints
+  const isAggressiveScraper =
+    !isSearchEngineBot(userAgent) &&
+    DISALLOWED_SCRAPER_BOTS.some((bot) => userAgent.includes(bot));
+  if (isAggressiveScraper && (type === 'upload' || type === 'auth' || type === 'dmca' || type === 'api' || type === 'media')) {
     return {
       success: false,
       limit: 0,

@@ -80,7 +80,7 @@ describe('Rate Limiter & Anti-Scraper Shield', () => {
 
     const res = checkRateLimit(req, 'api');
     expect(res.success).toBe(true);
-    expect(res.remaining).toBeLessThan(120);
+    expect(res.remaining).toBeLessThan(res.limit);
   });
 
   it('blocks disallowed automated scraper bots on sensitive endpoints', () => {

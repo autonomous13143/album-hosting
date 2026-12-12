@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { getCached, setCached, invalidateCachePrefix, clearAllCache } from './cache';
 import { recordAlbumViewBuffered, getPendingViewCount, resetViewBufferForTest } from './view-buffer';
+import { recordPresence, getPresenceCounts } from './presence';
+import { checkRateLimit } from './ratelimit';
 
 describe('L1 Cache', () => {
   beforeEach(() => {
@@ -50,5 +52,25 @@ describe('Buffered View Tracker', () => {
     expect(recordAlbumViewBuffered('album-2', req1, 'user-1')).toBe(true);
     expect(recordAlbumViewBuffered('album-2', req2, 'user-2')).toBe(true);
     expect(getPendingViewCount('album-2')).toBe(2);
+  });
+});
+
+describe('Presence & Concurrent API Rate Limit', () => {
+  it('tracks per-album and site-wide active sessions accurately', () => {
+    recordPresence('sess_p1', 'album-x');
+    recordPresence('sess_p2', 'album-x');
+    recordPresence('sess_p3', 'album-y');
+    const counts = getPresenceCounts('album-x');
+    expect(counts.albumActive).toBeGreaterThanOrEqual(2);
+    expect(counts.siteActive).toBeGreaterThanOrEqual(3);
+  });
+
+  it('permits high-concurrency browsing bursts under api limit', () => {
+    const req = new Request('http://localhost:3000/api/albums', {
+      headers: { 'x-forwarded-for': '203.0.113.99' },
+    });
+    for (let i = 0; i < 200; i++) {
+      expect(checkRateLimit(req, 'api').success).toBe(true);
+    }
   });
 });

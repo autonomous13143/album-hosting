@@ -1,13 +1,34 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { posts, albums, mediaAssets, albumItems, users, moderationLogs, dmcaTickets } from '@/db/schema';
-import { eq, or, desc, inArray, and, isNull, lte } from 'drizzle-orm';
+import { eq, or, desc, inArray, and, isNull, lte, ne, gte, sql } from 'drizzle-orm';
 import { getCurrentUser, canModerate, isAdmin } from '@/lib/auth';
 import { invalidateCachePrefix } from '@/lib/cache';
-import { canViewRestrictedAlbum, getAlbumRestriction } from '@/lib/album-restrictions';
+import { canViewRestrictedAlbum, getAlbumRestriction, getRestrictedMediaModeratorsMap } from '@/lib/album-restrictions';
+import { deleteUploadedFile } from '@/lib/storage';
 import crypto from 'crypto';
 
 let lastDmcaPruneAt = 0;
+
+function toModeratorTicket(ticket: typeof dmcaTickets.$inferSelect) {
+  const containsLegacyProof = /\[Claimant Photo ID \/ Proof URL:/i.test(ticket.workDescription);
+  return {
+    id: ticket.id,
+    token: ticket.token,
+    fullName: ticket.fullName,
+    email: ticket.email,
+    workDescription: ticket.workDescription.replace(/\s*\[Claimant Photo ID \/ Proof URL:[^\]]*\]/gi, '').trim(),
+    originalWorkUrl: containsLegacyProof ? null : ticket.originalWorkUrl,
+    infringingUrls: ticket.infringingUrls,
+    targetAlbumId: ticket.targetAlbumId,
+    status: ticket.status,
+    resolutionReason: ticket.resolutionReason,
+    handledBy: ticket.handledBy,
+    slaDueAt: ticket.slaDueAt,
+    createdAt: ticket.createdAt,
+    updatedAt: ticket.updatedAt,
+  };
+}
 
 export async function GET(request: Request) {
   try {
@@ -48,7 +69,6 @@ export async function GET(request: Request) {
         author: {
           id: users.id,
           username: users.username,
-          email: users.email,
         },
       })
       .from(albums)
@@ -144,7 +164,8 @@ export async function GET(request: Request) {
 
     const dmcaList = await Promise.all(
       rawDmcaList.map(async (t) => {
-        if (!t.targetAlbumId) return { ...t, targetAlbum: null };
+        const safeTicket = toModeratorTicket(t);
+        if (!t.targetAlbumId) return { ...safeTicket, targetAlbum: null };
         const matched = await db
           .select({
             id: albums.id,
@@ -161,10 +182,10 @@ export async function GET(request: Request) {
           .leftJoin(users, eq(albums.userId, users.id))
           .where(eq(albums.id, t.targetAlbumId))
           .limit(1);
-        if (matched.length === 0) return { ...t, targetAlbum: null };
+        if (matched.length === 0) return { ...safeTicket, targetAlbum: null };
         const found = matched[0];
         if (!isAdmin(user) && (found.visibility !== 'public' || Boolean(found.pinHash))) {
-          return { ...t, targetAlbum: null };
+          return { ...safeTicket, targetAlbum: null };
         }
         const albumMedia = await db
           .select({
@@ -177,7 +198,7 @@ export async function GET(request: Request) {
           .where(eq(mediaAssets.albumId, t.targetAlbumId))
           .limit(20);
         return {
-          ...t,
+          ...safeTicket,
           targetAlbum: {
             id: found.id,
             title: found.title,
@@ -193,7 +214,67 @@ export async function GET(request: Request) {
       })
     );
 
-    // 3. Recent moderation action logs
+    // 3. Individually restricted media items (where album itself is still active/approved)
+    const restrictedMediaRows = await db
+      .select({
+        id: mediaAssets.id,
+        albumId: albums.id,
+        albumTitle: albums.title,
+        albumUserId: albums.userId,
+        albumVisibility: albums.visibility,
+        albumPinHash: albums.pinHash,
+        postId: posts.id,
+        mediaType: mediaAssets.mediaType,
+        filePath: mediaAssets.filePath,
+        posterPath: mediaAssets.posterPath,
+        originalName: mediaAssets.originalName,
+        formattedName: mediaAssets.formattedName,
+        restrictionNotes: posts.restrictionNotes,
+        authorUsername: users.username,
+        createdAt: posts.updatedAt,
+      })
+      .from(mediaAssets)
+      .innerJoin(posts, eq(mediaAssets.postId, posts.id))
+      .innerJoin(albums, eq(mediaAssets.albumId, albums.id))
+      .innerJoin(users, eq(albums.userId, users.id))
+      .where(
+        and(
+          eq(posts.status, 'restricted'),
+          ne(albums.status, 'restricted'),
+          isNull(albums.deletedAt),
+          !isAdmin(user) ? eq(albums.visibility, 'public') : undefined,
+          !isAdmin(user) ? isNull(albums.pinHash) : undefined
+        )
+      )
+      .orderBy(desc(posts.updatedAt))
+      .limit(80);
+
+    const rMediaIds = restrictedMediaRows.map((m) => m.id);
+    const rPostIds = restrictedMediaRows.map((m) => m.postId);
+    const rModMap = await getRestrictedMediaModeratorsMap(rMediaIds, rPostIds);
+    const restrictedMedia = restrictedMediaRows
+      .filter((m) => {
+        if (isAdmin(user)) return true;
+        const modId = rModMap.get(m.id) || rModMap.get(m.postId);
+        return canViewRestrictedAlbum(user, m.albumUserId, modId);
+      })
+      .map((m) => ({
+        id: m.id,
+        albumId: m.albumId,
+        albumTitle: m.albumTitle,
+        albumVisibility: m.albumVisibility,
+        postId: m.postId,
+        mediaType: m.mediaType,
+        filePath: m.filePath,
+        posterPath: m.posterPath,
+        originalName: m.originalName,
+        formattedName: m.formattedName,
+        restrictionNotes: m.restrictionNotes,
+        authorUsername: m.authorUsername,
+        createdAt: m.createdAt,
+      }));
+
+    // 4. Recent moderation action logs
     const logs = await db
       .select({
         id: moderationLogs.id,
@@ -212,13 +293,22 @@ export async function GET(request: Request) {
       .orderBy(desc(moderationLogs.createdAt))
       .limit(200);
 
-    // 4. Dashboard Metrics Calculation
-    const allLogs = await db.select().from(moderationLogs);
-    const totalActions = allLogs.length;
+    // 5. Dashboard Metrics Calculation (bounded to 5 months for scale)
+    const totalRes = await db.select({ count: sql<number>`count(*)` }).from(moderationLogs);
+    const totalActions = Number(totalRes[0]?.count || 0);
 
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const monthLogs = allLogs.filter((l) => new Date(l.createdAt) >= startOfMonth);
+    const fiveMonthsWindowStart = new Date(now.getFullYear(), now.getMonth() - 4, 1);
+    const recentWindowLogs = await db
+      .select({
+        action: moderationLogs.action,
+        createdAt: moderationLogs.createdAt,
+      })
+      .from(moderationLogs)
+      .where(gte(moderationLogs.createdAt, fiveMonthsWindowStart));
+
+    const monthLogs = recentWindowLogs.filter((l) => new Date(l.createdAt) >= startOfMonth);
     const thisMonthActions = monthLogs.length;
     const monthlyApprove = monthLogs.filter((l) => l.action === 'approve' || l.action === 'restore').length;
     const monthlyRestrict = monthLogs.filter((l) => l.action === 'restrict').length;
@@ -231,7 +321,7 @@ export async function GET(request: Request) {
       const d = new Date(now.getFullYear(), now.getMonth() - offset, 1);
       const y = d.getFullYear();
       const m = d.getMonth();
-      const countForMonth = allLogs.filter((l) => {
+      const countForMonth = recentWindowLogs.filter((l) => {
         const ld = new Date(l.createdAt);
         return ld.getFullYear() === y && ld.getMonth() === m;
       }).length;
@@ -245,10 +335,12 @@ export async function GET(request: Request) {
     const years = Array.from(new Set(monthlySeries.map((b) => b.year)));
     const yearRangeLabel = years.length > 1 ? `${years[0]}–${years[years.length - 1]}` : String(years[0] ?? now.getFullYear());
 
-    const allAlbums = await db.select({ status: albums.status, deletedAt: albums.deletedAt }).from(albums);
-    const activeAlbums = allAlbums.filter((a) => !a.deletedAt);
-    const albumsRestricted = activeAlbums.filter((a) => a.status === 'restricted').length;
-    const albumsUnrestricted = activeAlbums.filter((a) => a.status === 'approved').length;
+    const [restrictedCountRow, approvedCountRow] = await Promise.all([
+      db.select({ count: sql<number>`count(*)` }).from(albums).where(and(isNull(albums.deletedAt), eq(albums.status, 'restricted'))),
+      db.select({ count: sql<number>`count(*)` }).from(albums).where(and(isNull(albums.deletedAt), eq(albums.status, 'approved'))),
+    ]);
+    const albumsRestricted = Number(restrictedCountRow[0]?.count || 0);
+    const albumsUnrestricted = Number(approvedCountRow[0]?.count || 0);
 
     const stats = {
       totalActions,
@@ -264,6 +356,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       albums: pendingAlbums,
+      restrictedMedia,
       dmca: dmcaList,
       logs,
       stats,
@@ -287,17 +380,150 @@ export async function POST(request: Request) {
     const {
       entityId,
       entityType = 'album',
+      mediaIds,
       action, // 'approve' | 'reject' | 'restrict' | 'restore' | 'delete'
       reason,
       description,
     } = body;
 
-    if (!entityId || !action) {
-      return NextResponse.json({ error: 'entityId and action are required.' }, { status: 400 });
+    const allowedEntityTypes = ['album', 'post', 'media'] as const;
+    const allowedActions = ['approve', 'reject', 'restrict', 'restore', 'delete'] as const;
+    if (!allowedEntityTypes.includes(entityType) || !allowedActions.includes(action)) {
+      return NextResponse.json({ error: 'Invalid moderation entity type or action.' }, { status: 400 });
+    }
+
+    const targetMediaIds: string[] = Array.isArray(mediaIds)
+      ? Array.from(new Set(mediaIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0))).slice(0, 100)
+      : entityType === 'media' && typeof entityId === 'string' && entityId.trim()
+      ? [entityId.trim()]
+      : [];
+
+    if ((!entityId && targetMediaIds.length === 0) || !action) {
+      return NextResponse.json({ error: 'entityId (or mediaIds) and action are required.' }, { status: 400 });
     }
 
     const now = new Date();
     const combinedReason = [reason, description].filter(Boolean).join(' - ') || undefined;
+
+    if (entityType === 'media') {
+      if (targetMediaIds.length === 0) {
+        return NextResponse.json({ error: 'At least one valid mediaId is required.' }, { status: 400 });
+      }
+      const targetMedia = await db
+        .select({
+          id: mediaAssets.id,
+          postId: mediaAssets.postId,
+          albumId: mediaAssets.albumId,
+          filePath: mediaAssets.filePath,
+          posterPath: mediaAssets.posterPath,
+        })
+        .from(mediaAssets)
+        .where(inArray(mediaAssets.id, targetMediaIds));
+
+      if (targetMedia.length === 0) {
+        return NextResponse.json({ error: 'No matching media assets found.' }, { status: 404 });
+      }
+
+      const albumIdsToCheck = Array.from(new Set(targetMedia.map((m) => m.albumId).filter((v): v is string => Boolean(v))));
+      const parentAlbums = albumIdsToCheck.length > 0
+        ? await db.select().from(albums).where(inArray(albums.id, albumIdsToCheck))
+        : [];
+
+      if (!isAdmin(user) && parentAlbums.some((a) => a.visibility !== 'public' || Boolean(a.pinHash))) {
+        return NextResponse.json({ error: 'Private or PIN-protected album media can only be managed by Administrators.' }, { status: 403 });
+      }
+
+      const postIdsToUpdate = Array.from(new Set(targetMedia.map((m) => m.postId).filter((v): v is string => Boolean(v))));
+      const restrictModMap = await getRestrictedMediaModeratorsMap(
+        targetMedia.map((m) => m.id),
+        postIdsToUpdate
+      );
+
+      if ((action === 'restore' || action === 'approve') && !isAdmin(user)) {
+        const unauthorized = targetMedia.some((m) => {
+          const parentAlbum = parentAlbums.find((a) => a.id === m.albumId);
+          const modId = restrictModMap.get(m.id) || (m.postId ? restrictModMap.get(m.postId) : undefined);
+          return modId && !canViewRestrictedAlbum(user, parentAlbum?.userId || '', modId);
+        });
+        if (unauthorized) {
+          return NextResponse.json({ error: 'Only the item owner, restricting moderator, or an Administrator can restore these items.' }, { status: 403 });
+        }
+      }
+
+      if (action === 'delete') {
+        if (!isAdmin(user)) {
+          return NextResponse.json({ error: 'Only Administrators can permanently delete media items.' }, { status: 403 });
+        }
+        for (const m of targetMedia) {
+          if (m.filePath) await deleteUploadedFile(m.filePath).catch(() => {});
+          if (m.posterPath) await deleteUploadedFile(m.posterPath).catch(() => {});
+        }
+        await db.delete(mediaAssets).where(inArray(mediaAssets.id, targetMedia.map((m) => m.id)));
+        if (postIdsToUpdate.length > 0) {
+          for (const pid of postIdsToUpdate) {
+            const rem = await db.select({ id: mediaAssets.id }).from(mediaAssets).where(eq(mediaAssets.postId, pid)).limit(1);
+            if (rem.length === 0) {
+              await db.delete(albumItems).where(eq(albumItems.postId, pid));
+              await db.delete(posts).where(eq(posts.id, pid));
+            }
+          }
+        }
+      } else if (postIdsToUpdate.length > 0) {
+        if (action === 'restrict') {
+          await db.update(posts).set({
+            status: 'restricted',
+            restrictionNotes: combinedReason || 'Restricted by moderation.',
+            updatedAt: now,
+          }).where(inArray(posts.id, postIdsToUpdate));
+        } else if (action === 'restore' || action === 'approve') {
+          await db.update(posts).set({
+            status: 'approved',
+            restrictionNotes: null,
+            updatedAt: now,
+          }).where(inArray(posts.id, postIdsToUpdate));
+        } else if (action === 'reject') {
+          await db.update(posts).set({
+            status: 'rejected',
+            rejectionReason: combinedReason || 'Rejected by moderation.',
+            updatedAt: now,
+          }).where(inArray(posts.id, postIdsToUpdate));
+        }
+      }
+
+      const targetedSet = new Set(targetMedia.map((m) => m.id));
+      for (const parent of parentAlbums) {
+        const shouldClearCover = (action === 'restrict' || action === 'delete' || action === 'reject')
+          && parent.coverMediaId && targetedSet.has(parent.coverMediaId);
+        await db.update(albums).set({
+          ...(shouldClearCover ? { coverMediaId: null } : {}),
+          updatedAt: now,
+        }).where(eq(albums.id, parent.id));
+      }
+
+      await db.insert(moderationLogs).values(
+        targetMedia.map((m) => ({
+          id: crypto.randomUUID(),
+          entityId: m.id,
+          entityType: 'media' as const,
+          moderatorId: user.userId,
+          action: action as 'approve' | 'reject' | 'restrict' | 'restore' | 'delete',
+          reason: combinedReason,
+          createdAt: now,
+        }))
+      );
+
+      invalidateCachePrefix('albums:');
+      invalidateCachePrefix('reels:');
+      invalidateCachePrefix('uploads-acl:');
+      invalidateCachePrefix('recommended:');
+      invalidateCachePrefix('connected:');
+
+      return NextResponse.json({
+        success: true,
+        count: targetMedia.length,
+        message: `${action === 'restrict' ? 'Restricted' : action === 'delete' ? 'Deleted' : 'Updated'} ${targetMedia.length} media item${targetMedia.length > 1 ? 's' : ''}.`,
+      });
+    }
 
     if (entityType === 'album') {
       const existing = await db.select().from(albums).where(eq(albums.id, entityId)).limit(1);
@@ -307,6 +533,13 @@ export async function POST(request: Request) {
 
       if (!isAdmin(user) && (existing[0].visibility !== 'public' || Boolean(existing[0].pinHash))) {
         return NextResponse.json({ error: 'Private or PIN-protected albums can only be managed by Administrators.' }, { status: 403 });
+      }
+
+      if ((action === 'approve' || action === 'restore') && existing[0].status === 'restricted' && !isAdmin(user)) {
+        const restriction = await getAlbumRestriction(entityId);
+        if (!canViewRestrictedAlbum(user, existing[0].userId, restriction?.moderatorId)) {
+          return NextResponse.json({ error: 'Only the album owner, restricting moderator, or an Administrator can restore this album.' }, { status: 403 });
+        }
       }
 
       if (action === 'delete') {
@@ -363,6 +596,18 @@ export async function POST(request: Request) {
           .where(eq(dmcaTickets.targetAlbumId, entityId));
       }
     } else if (entityType === 'post') {
+      const existing = await db.select({ id: posts.id, userId: posts.userId, status: posts.status }).from(posts).where(eq(posts.id, entityId)).limit(1);
+      if (existing.length === 0) {
+        return NextResponse.json({ error: 'Post not found.' }, { status: 404 });
+      }
+
+      if ((action === 'approve' || action === 'restore') && existing[0].status === 'restricted' && !isAdmin(user)) {
+        const restrictionMap = await getRestrictedMediaModeratorsMap([], [entityId]);
+        if (!canViewRestrictedAlbum(user, existing[0].userId, restrictionMap.get(entityId))) {
+          return NextResponse.json({ error: 'Only the post owner, restricting moderator, or an Administrator can restore this post.' }, { status: 403 });
+        }
+      }
+
       if (action === 'approve') {
         await db.update(posts).set({ status: 'approved', updatedAt: now }).where(eq(posts.id, entityId));
       } else if (action === 'reject') {
@@ -382,6 +627,12 @@ export async function POST(request: Request) {
       reason: combinedReason,
       createdAt: now,
     });
+
+    invalidateCachePrefix('albums:');
+    invalidateCachePrefix('reels:');
+    invalidateCachePrefix('uploads-acl:');
+    invalidateCachePrefix('recommended:');
+    invalidateCachePrefix('connected:');
 
     return NextResponse.json({
       success: true,

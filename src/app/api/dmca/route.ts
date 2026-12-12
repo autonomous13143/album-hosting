@@ -7,6 +7,62 @@ import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
 import { invalidateCachePrefix } from '@/lib/cache';
 import crypto from 'crypto';
 
+function sanitizeLegacyProof(text: string) {
+  return text.replace(/\s*\[Claimant Photo ID \/ Proof URL:[^\]]*\]/gi, '').trim();
+}
+
+function toPublicTicket(ticket: typeof dmcaTickets.$inferSelect) {
+  return {
+    id: ticket.id,
+    token: ticket.token,
+    status: ticket.status,
+    resolutionReason: ticket.resolutionReason,
+    slaDeadline: ticket.slaDueAt,
+    createdAt: ticket.createdAt,
+    updatedAt: ticket.updatedAt,
+    workDescription: sanitizeLegacyProof(ticket.workDescription),
+    targetUrls: ticket.infringingUrls,
+  };
+}
+
+function toStaffTicket(ticket: typeof dmcaTickets.$inferSelect) {
+  const containsLegacyProof = /\[Claimant Photo ID \/ Proof URL:/i.test(ticket.workDescription);
+  return {
+    id: ticket.id,
+    token: ticket.token,
+    fullName: ticket.fullName,
+    email: ticket.email,
+    workDescription: sanitizeLegacyProof(ticket.workDescription),
+    originalWorkUrl: containsLegacyProof ? null : ticket.originalWorkUrl,
+    infringingUrls: ticket.infringingUrls,
+    targetAlbumId: ticket.targetAlbumId,
+    status: ticket.status,
+    resolutionReason: ticket.resolutionReason,
+    handledBy: ticket.handledBy,
+    slaDueAt: ticket.slaDueAt,
+    createdAt: ticket.createdAt,
+    updatedAt: ticket.updatedAt,
+  };
+}
+
+function toPublicMessages(messages: Array<typeof dmcaMessages.$inferSelect>) {
+  return messages.map((message) => ({
+    id: message.id,
+    ticketId: message.ticketId,
+    senderType: message.senderType,
+    senderName: message.senderName,
+    message: sanitizeLegacyProof(message.message).replace(/\n\s*Notes:[\s\S]*$/i, ''),
+    createdAt: message.createdAt,
+  }));
+}
+
+function noStoreJson(body: unknown, init?: { status?: number }) {
+  return NextResponse.json(body, {
+    ...init,
+    headers: { 'Cache-Control': 'private, no-store, max-age=0' },
+  });
+}
+
 export async function POST(request: Request) {
   try {
     const rateCheck = checkRateLimit(request, 'dmca');
@@ -16,14 +72,45 @@ export async function POST(request: Request) {
 
     await ensureDbInitialized();
     const body = await request.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json({ error: 'A valid request body is required.' }, { status: 400 });
+    }
     const now = new Date();
+
+    if (body.action === 'lookup') {
+      if (typeof body.token !== 'string' || !body.token.trim()) {
+        return noStoreJson({ error: 'A tracking token is required.' }, { status: 400 });
+      }
+      const found = await db
+        .select()
+        .from(dmcaTickets)
+        .where(eq(dmcaTickets.token, body.token.trim().toUpperCase()))
+        .limit(1);
+      if (found.length === 0) {
+        return noStoreJson({ error: 'No DMCA notice found matching this token.' }, { status: 404 });
+      }
+      const ticket = found[0];
+      const messages = await db
+        .select({
+          id: dmcaMessages.id,
+          ticketId: dmcaMessages.ticketId,
+          senderType: dmcaMessages.senderType,
+          senderName: dmcaMessages.senderName,
+          message: dmcaMessages.message,
+          createdAt: dmcaMessages.createdAt,
+        })
+        .from(dmcaMessages)
+        .where(eq(dmcaMessages.ticketId, ticket.id))
+        .orderBy(asc(dmcaMessages.createdAt));
+      return noStoreJson({ ticket: toPublicTicket(ticket), messages: toPublicMessages(messages) });
+    }
 
     // 1. Two-Way Communication Reply Action
     if (body.action === 'reply') {
-      const { token, ticketId, message, senderName } = body;
+      const { token, ticketId, message } = body;
 
-      if (!message || !message.trim()) {
-        return NextResponse.json({ error: 'Message cannot be empty.' }, { status: 400 });
+      if (typeof message !== 'string' || !message.trim() || message.length > 4000) {
+        return NextResponse.json({ error: 'Message is required and must be 4,000 characters or fewer.' }, { status: 400 });
       }
 
       let ticket;
@@ -49,11 +136,14 @@ export async function POST(request: Request) {
 
       const currentUser = await getCurrentUser();
       const isStaff = canModerate(currentUser);
+      if (!isStaff && !token) {
+        return NextResponse.json({ error: 'A valid tracking token is required.' }, { status: 404 });
+      }
 
       const senderType: 'complainant' | 'staff' = isStaff ? 'staff' : 'complainant';
       const finalSenderName = isStaff
         ? `${currentUser?.username || 'Staff'} [✓ Staff]`
-        : (senderName && senderName.trim()) || ticket.fullName || 'Claimant';
+        : ticket.fullName || 'Claimant';
 
       await db.insert(dmcaMessages).values({
         id: crypto.randomUUID(),
@@ -82,10 +172,9 @@ export async function POST(request: Request) {
         success: true,
         message: 'Message sent successfully.',
         ticket: {
-          ...ticket,
-          ...updates,
+          ...toPublicTicket({ ...ticket, ...updates }),
         },
-        messages: updatedMessages,
+        messages: toPublicMessages(updatedMessages),
       });
     }
 
@@ -124,7 +213,7 @@ export async function POST(request: Request) {
         );
       }
 
-      const { ticketId, token, status: rawStatus, resolutionReason, internalNotes, restrictAlbum } = body;
+      const { ticketId, token, status: rawStatus, resolutionReason, restrictAlbum } = body;
       const { getNormalizedDmcaStatus } = await import('@/lib/dmca');
       const normalizedStatus = getNormalizedDmcaStatus(rawStatus);
 
@@ -180,9 +269,7 @@ export async function POST(request: Request) {
         ticketId: ticket.id,
         senderType: 'staff',
         senderName: `${currentUser.username} [✓ Staff]`,
-        message: `[STATUS UPDATE: ${statusTitle}]\n${resolutionReason.trim()}${
-          internalNotes && internalNotes.trim() ? `\n\nNotes: ${internalNotes.trim()}` : ''
-        }`,
+        message: `[STATUS UPDATE: ${statusTitle}]\n${resolutionReason.trim()}`,
         createdAt: now,
       });
 
@@ -238,13 +325,13 @@ export async function POST(request: Request) {
       return NextResponse.json({
         success: true,
         message: `DMCA notice marked as ${normalizedStatus}.`,
-        ticket: {
+        ticket: toStaffTicket({
           ...ticket,
           status: normalizedStatus,
           resolutionReason: resolutionReason.trim(),
           updatedAt: now,
-        },
-        messages: updatedMessages,
+        }),
+        messages: toPublicMessages(updatedMessages),
       });
     }
 
@@ -260,11 +347,33 @@ export async function POST(request: Request) {
       signature,
     } = body;
 
-    if (!claimantName || !claimantEmail || !workDescription || !targetUrls || !signature) {
+    if (
+      typeof claimantName !== 'string' || !claimantName.trim() || claimantName.length > 200 ||
+      typeof claimantEmail !== 'string' || !claimantEmail.trim() || claimantEmail.length > 320 ||
+      typeof workDescription !== 'string' || !workDescription.trim() || workDescription.length > 5000 ||
+      typeof targetUrls !== 'string' || !targetUrls.trim() || targetUrls.length > 5000 ||
+      typeof signature !== 'string' || !signature.trim() || signature.length > 200
+    ) {
       return NextResponse.json(
-        { error: 'All fields including name, email, work description, target URLs, and signature are required.' },
+        { error: 'Enter a name, email, work description, target URLs, and signature within the allowed length limits.' },
         { status: 400 }
       );
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(claimantEmail.trim())) {
+      return NextResponse.json({ error: 'Enter a valid contact email address.' }, { status: 400 });
+    }
+
+    const originalUrl = typeof originalWorkUrl === 'string' && originalWorkUrl.trim() ? originalWorkUrl.trim() : null;
+    if (originalUrl && originalUrl.length > 2000) {
+      return NextResponse.json({ error: 'The original-work link is too long.' }, { status: 400 });
+    }
+    if (originalUrl) {
+      try {
+        if (!['http:', 'https:'].includes(new URL(originalUrl).protocol)) throw new Error('Invalid protocol');
+      } catch {
+        return NextResponse.json({ error: 'Original-work links must use HTTP or HTTPS.' }, { status: 400 });
+      }
     }
 
     if (!goodFaithCheck || !perjuryCheck) {
@@ -275,7 +384,7 @@ export async function POST(request: Request) {
     }
 
     const ticketId = crypto.randomUUID();
-    const token = `DMCA-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const token = `DMCA-${new Date().getFullYear()}-${crypto.randomBytes(16).toString('hex').toUpperCase()}`;
       const slaDueAt = new Date(now.getTime() + 24 * 60 * 60 * 1000); // Internal review target; no automated enforcement.
 
     // Automatically detect targetAlbumId from targetUrls and verify it exists in DB (avoids FK constraint crash)
@@ -299,8 +408,8 @@ export async function POST(request: Request) {
       token,
       fullName: claimantName.trim(),
       email: claimantEmail.trim().toLowerCase(),
-      workDescription: workDescription.trim(),
-      originalWorkUrl: originalWorkUrl ? originalWorkUrl.trim() : 'N/A',
+      workDescription: sanitizeLegacyProof(workDescription),
+      originalWorkUrl: originalUrl || 'N/A',
       infringingUrls: urlString.trim(),
       targetAlbumId,
       swornPerjuryAffirmed: perjuryCheck ? 1 : 0,
@@ -337,13 +446,14 @@ export async function POST(request: Request) {
 
 export async function GET(request: Request) {
   try {
+    const rateCheck = checkRateLimit(request, 'dmca');
+    if (!rateCheck.success) return createRateLimitResponse(rateCheck);
+
     await ensureDbInitialized();
     const { searchParams } = new URL(request.url);
     const token = searchParams.get('token');
-    const ticketId = searchParams.get('ticketId');
-
-    if (!token && !ticketId) {
-      return NextResponse.json({ error: 'Token or ticketId parameter is required.' }, { status: 400 });
+    if (!token) {
+      return noStoreJson({ error: 'A tracking token is required.' }, { status: 400 });
     }
 
     let ticket;
@@ -352,13 +462,6 @@ export async function GET(request: Request) {
         .select()
         .from(dmcaTickets)
         .where(eq(dmcaTickets.token, token.trim().toUpperCase()))
-        .limit(1);
-      if (tickets.length > 0) ticket = tickets[0];
-    } else if (ticketId) {
-      const tickets = await db
-        .select()
-        .from(dmcaTickets)
-        .where(eq(dmcaTickets.id, ticketId))
         .limit(1);
       if (tickets.length > 0) ticket = tickets[0];
     }
@@ -373,25 +476,7 @@ export async function GET(request: Request) {
       .where(eq(dmcaMessages.ticketId, ticket.id))
       .orderBy(asc(dmcaMessages.createdAt));
 
-    return NextResponse.json({
-      ticket: {
-        id: ticket.id,
-        token: ticket.token,
-        fullName: ticket.fullName,
-        email: ticket.email,
-        status: ticket.status,
-        resolutionReason: ticket.resolutionReason,
-        slaDeadline: ticket.slaDueAt,
-        createdAt: ticket.createdAt,
-        updatedAt: ticket.updatedAt,
-        workDescription: ticket.workDescription,
-        targetUrls: ticket.infringingUrls,
-        originalWorkUrl: ticket.originalWorkUrl,
-        targetAlbumId: ticket.targetAlbumId,
-        signature: ticket.signature,
-      },
-      messages,
-    });
+    return noStoreJson({ ticket: toPublicTicket(ticket), messages: toPublicMessages(messages) });
   } catch (error) {
     console.error('DMCA lookup error:', error);
     return NextResponse.json({ error: 'Failed to retrieve ticket status.' }, { status: 500 });

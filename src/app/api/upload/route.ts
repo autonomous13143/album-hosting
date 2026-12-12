@@ -5,7 +5,8 @@ import { mediaAssets } from '@/db/schema';
 import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
 import crypto from 'crypto';
 import { cookies } from 'next/headers';
-import { getCurrentUser } from '@/lib/auth';
+import { getCurrentUser, canModerate } from '@/lib/auth';
+import { getSiteSettings } from '@/lib/site-settings';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { MAX_ANONYMOUS_ALBUM_SIZE } from '@/lib/storage';
 
@@ -28,12 +29,23 @@ export async function POST(request: Request) {
 
     await ensureDbInitialized();
     const user = await getCurrentUser();
+    const { searchParams } = new URL(request.url);
+    const isAvatarUpload = searchParams.get('purpose') === 'avatar' && !!user;
+    if (!isAvatarUpload && !canModerate(user)) {
+      const settings = await getSiteSettings();
+      if (settings.blockPublicUploads) {
+        return NextResponse.json(
+          { error: 'Uploads are currently paused by the site administrator.' },
+          { status: 403 }
+        );
+      }
+    }
+
     const cookieStore = await cookies();
     let uploadSession = user ? null : cookieStore.get(UPLOAD_SESSION_COOKIE)?.value || null;
     const isNewUploadSession = !user && !uploadSession;
     if (isNewUploadSession) uploadSession = crypto.randomBytes(32).toString('hex');
 
-    const { searchParams } = new URL(request.url);
     const albumTitle = searchParams.get('albumTitle') || undefined;
     const rawIndex = searchParams.get('index');
     const index = rawIndex !== null ? parseInt(rawIndex, 10) : undefined;
@@ -58,6 +70,44 @@ export async function POST(request: Request) {
 
     // Save with automatic sequential renaming if albumTitle is passed
     const saved = await saveUploadedStream(request.body, originalName, declaredMime, contentLength, albumTitle, index);
+    const sessionHash = uploadSession ? crypto.createHash('sha256').update(uploadSession).digest('hex') : null;
+
+    // Deduplicate identical files within the current unattached upload batch
+    const duplicateExisting = (
+      await db
+        .select()
+        .from(mediaAssets)
+        .where(
+          and(
+            eq(mediaAssets.fileHash, saved.fileHash),
+            isNull(mediaAssets.albumId),
+            isNull(mediaAssets.postId),
+            user ? eq(mediaAssets.uploaderId, user.userId) : sessionHash ? eq(mediaAssets.uploadSessionHash, sessionHash) : undefined
+          )
+        )
+        .limit(1)
+    )[0];
+
+    if (duplicateExisting) {
+      await deleteUploadedFile(saved.filePath);
+      if (saved.posterPath) await deleteUploadedFile(saved.posterPath);
+      return NextResponse.json({
+        success: true,
+        duplicateSkipped: true,
+        asset: {
+          id: duplicateExisting.id,
+          filePath: duplicateExisting.filePath,
+          posterPath: duplicateExisting.posterPath,
+          originalName: duplicateExisting.originalName,
+          formattedName: duplicateExisting.formattedName,
+          mimeType: duplicateExisting.mimeType,
+          fileSize: duplicateExisting.fileSize,
+          mediaType: duplicateExisting.mediaType,
+          exifStripped: Boolean(duplicateExisting.exifStripped),
+        },
+      });
+    }
+
     const assetId = crypto.randomUUID();
 
     try {
@@ -70,8 +120,9 @@ export async function POST(request: Request) {
         formattedName: saved.formattedName,
         mimeType: saved.mimeType,
         fileSize: saved.fileSize,
+        fileHash: saved.fileHash,
         uploaderId: user?.userId ?? null,
-        uploadSessionHash: uploadSession ? crypto.createHash('sha256').update(uploadSession).digest('hex') : null,
+        uploadSessionHash: sessionHash,
         exifStripped: saved.exifStripped ? 1 : 0,
         createdAt: new Date(),
       });
