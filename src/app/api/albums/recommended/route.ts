@@ -95,7 +95,7 @@ export async function GET(request: Request) {
         status: albums.status,
         visibility: albums.visibility,
         coverMediaId: albums.coverMediaId,
-        isProtected: sql<boolean>`0`,
+        isProtected: sql<boolean>`false`,
         autoDeleteAt: albums.autoDeleteAt,
         viewCount: albums.viewCount,
         likeCount: albums.likeCount,

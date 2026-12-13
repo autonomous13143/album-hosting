@@ -1,6 +1,6 @@
 import { db, ensureDbInitialized } from '@/db';
 import { albums, albumItems, posts, mediaAssets, users } from '@/db/schema';
-import { and, desc, eq, gte, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
 import { buildAlbumSegment, parseAlbumIdentifier } from './seo';
 import type { AlbumCardData } from '@/components/AlbumCard';
 
@@ -284,7 +284,7 @@ export async function getPublicAlbumsForDiscovery(
     isNull(albums.pinHash),
     eq(albums.visibility, 'public'),
     eq(albums.status, 'approved'),
-    or(isNull(albums.autoDeleteAt), sql`${albums.autoDeleteAt} > ${Math.floor(now.getTime() / 1000)}`),
+    or(isNull(albums.autoDeleteAt), gt(albums.autoDeleteAt, now)),
   ];
 
   if (section === 'top_24h') {
@@ -410,7 +410,7 @@ export async function getDiscoveryBootstrapData() {
           isNull(albums.pinHash),
           eq(albums.visibility, 'public'),
           eq(albums.status, 'approved'),
-          or(isNull(albums.autoDeleteAt), sql`${albums.autoDeleteAt} > ${Math.floor(now.getTime() / 1000)}`)
+          or(isNull(albums.autoDeleteAt), gt(albums.autoDeleteAt, now))
         )
       ),
   ]);

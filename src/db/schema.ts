@@ -1,6 +1,7 @@
 import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core';
+import * as pgSchema from './schema.pg';
 
-export const users = sqliteTable('users', {
+const _users = sqliteTable('users', {
   id: text('id').primaryKey(),
   email: text('email').notNull().unique(),
   username: text('username').notNull().unique(),
@@ -22,9 +23,9 @@ export const users = sqliteTable('users', {
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
-export const posts = sqliteTable('posts', {
+const _posts = sqliteTable('posts', {
   id: text('id').primaryKey(),
-  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  userId: text('user_id').notNull().references(() => _users.id, { onDelete: 'cascade' }),
   title: text('title').notNull(),
   description: text('description'),
   linkUrl: text('link_url'),
@@ -40,9 +41,9 @@ export const posts = sqliteTable('posts', {
   updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull(),
 });
 
-export const albums = sqliteTable('albums', {
+const _albums = sqliteTable('albums', {
   id: text('id').primaryKey(),
-  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  userId: text('user_id').notNull().references(() => _users.id, { onDelete: 'cascade' }),
   title: text('title').notNull(),
   slug: text('slug').notNull().default(''),
   description: text('description'),
@@ -69,18 +70,18 @@ export const albums = sqliteTable('albums', {
 });
 
 
-export const albumItems = sqliteTable('album_items', {
+const _albumItems = sqliteTable('album_items', {
   id: text('id').primaryKey(),
-  albumId: text('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
-  postId: text('post_id').notNull().references(() => posts.id, { onDelete: 'cascade' }),
+  albumId: text('album_id').notNull().references(() => _albums.id, { onDelete: 'cascade' }),
+  postId: text('post_id').notNull().references(() => _posts.id, { onDelete: 'cascade' }),
   displayOrder: integer('display_order').notNull().default(0),
 });
 
-export const mediaAssets = sqliteTable('media_assets', {
+const _mediaAssets = sqliteTable('media_assets', {
   id: text('id').primaryKey(),
-  postId: text('post_id').references(() => posts.id, { onDelete: 'cascade' }),
-  albumId: text('album_id').references(() => albums.id, { onDelete: 'cascade' }),
-  uploaderId: text('uploader_id').references(() => users.id, { onDelete: 'set null' }),
+  postId: text('post_id').references(() => _posts.id, { onDelete: 'cascade' }),
+  albumId: text('album_id').references(() => _albums.id, { onDelete: 'cascade' }),
+  uploaderId: text('uploader_id').references(() => _users.id, { onDelete: 'set null' }),
   uploadSessionHash: text('upload_session_hash'),
   mediaType: text('media_type', { enum: ['image', 'video'] }).notNull(),
   sourceType: text('source_type', { enum: ['upload', 'embed', 'external_image'] }).notNull().default('upload'),
@@ -99,20 +100,20 @@ export const mediaAssets = sqliteTable('media_assets', {
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
-export const tags = sqliteTable('tags', {
+const _tags = sqliteTable('tags', {
   id: text('id').primaryKey(),
   name: text('name').notNull().unique(),
   slug: text('slug').notNull().unique(),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
-export const postTags = sqliteTable('post_tags', {
+const _postTags = sqliteTable('post_tags', {
   id: text('id').primaryKey(),
-  postId: text('post_id').notNull().references(() => posts.id, { onDelete: 'cascade' }),
-  tagId: text('tag_id').notNull().references(() => tags.id, { onDelete: 'cascade' }),
+  postId: text('post_id').notNull().references(() => _posts.id, { onDelete: 'cascade' }),
+  tagId: text('tag_id').notNull().references(() => _tags.id, { onDelete: 'cascade' }),
 });
 
-export const reports = sqliteTable('reports', {
+const _reports = sqliteTable('reports', {
   id: text('id').primaryKey(),
   entityId: text('entity_id').notNull(),
   entityType: text('entity_type', { enum: ['post', 'album'] }).notNull(),
@@ -126,18 +127,18 @@ export const reports = sqliteTable('reports', {
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
-export const moderationLogs = sqliteTable('moderation_logs', {
+const _moderationLogs = sqliteTable('moderation_logs', {
   id: text('id').primaryKey(),
   entityId: text('entity_id').notNull(),
   entityType: text('entity_type', { enum: ['post', 'album', 'media'] }).notNull(),
-  moderatorId: text('moderator_id').notNull().references(() => users.id),
+  moderatorId: text('moderator_id').notNull().references(() => _users.id),
   action: text('action', { enum: ['approve', 'reject', 'restrict', 'restore', 'delete'] }).notNull(),
   reason: text('reason'),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
 // DMCA Takedown & Ticket Engine
-export const dmcaTickets = sqliteTable('dmca_tickets', {
+const _dmcaTickets = sqliteTable('dmca_tickets', {
   id: text('id').primaryKey(),
   token: text('token').notNull().unique(), // e.g. DMCA-2026-X8K9M
   fullName: text('full_name').notNull(),
@@ -145,7 +146,7 @@ export const dmcaTickets = sqliteTable('dmca_tickets', {
   workDescription: text('work_description').notNull(),
   originalWorkUrl: text('original_work_url').notNull(),
   infringingUrls: text('infringing_urls').notNull(), // JSON array of target urls
-  targetAlbumId: text('target_album_id').references(() => albums.id, { onDelete: 'set null' }),
+  targetAlbumId: text('target_album_id').references(() => _albums.id, { onDelete: 'set null' }),
   swornPerjuryAffirmed: integer('sworn_perjury_affirmed').notNull().default(1),
   signature: text('signature').notNull(),
   status: text('status', {
@@ -168,9 +169,9 @@ export const dmcaTickets = sqliteTable('dmca_tickets', {
   updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull(),
 });
 
-export const dmcaMessages = sqliteTable('dmca_messages', {
+const _dmcaMessages = sqliteTable('dmca_messages', {
   id: text('id').primaryKey(),
-  ticketId: text('ticket_id').notNull().references(() => dmcaTickets.id, { onDelete: 'cascade' }),
+  ticketId: text('ticket_id').notNull().references(() => _dmcaTickets.id, { onDelete: 'cascade' }),
   senderType: text('sender_type', { enum: ['complainant', 'staff'] }).notNull(),
   senderName: text('sender_name').notNull(),
   message: text('message').notNull(),
@@ -178,50 +179,50 @@ export const dmcaMessages = sqliteTable('dmca_messages', {
 });
 
 // Session/IP Debounced Engagement Trackers
-export const views = sqliteTable('views', {
+const _views = sqliteTable('views', {
   id: text('id').primaryKey(),
-  albumId: text('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
+  albumId: text('album_id').notNull().references(() => _albums.id, { onDelete: 'cascade' }),
   sessionHash: text('session_hash').notNull(), // salted SHA-256 for 30m debounce
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
-export const likes = sqliteTable('likes', {
+const _likes = sqliteTable('likes', {
   id: text('id').primaryKey(),
-  albumId: text('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
-  userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
+  albumId: text('album_id').notNull().references(() => _albums.id, { onDelete: 'cascade' }),
+  userId: text('user_id').references(() => _users.id, { onDelete: 'cascade' }),
   sessionHash: text('session_hash'), // for guest upvotes
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
-export const savedAlbums = sqliteTable('saved_albums', {
+const _savedAlbums = sqliteTable('saved_albums', {
   id: text('id').primaryKey(),
-  albumId: text('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
-  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  albumId: text('album_id').notNull().references(() => _albums.id, { onDelete: 'cascade' }),
+  userId: text('user_id').notNull().references(() => _users.id, { onDelete: 'cascade' }),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
 // Community Album Comments
-export const comments = sqliteTable('comments', {
+const _comments = sqliteTable('comments', {
   id: text('id').primaryKey(),
-  albumId: text('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
-  userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+  albumId: text('album_id').notNull().references(() => _albums.id, { onDelete: 'cascade' }),
+  userId: text('user_id').references(() => _users.id, { onDelete: 'set null' }),
   authorName: text('author_name').notNull(),
   content: text('content').notNull(),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
 // Real-Time Community & Staff Moderation Chat
-export const chatMessages = sqliteTable('chat_messages', {
+const _chatMessages = sqliteTable('chat_messages', {
   id: text('id').primaryKey(),
   channel: text('channel', { enum: ['community', 'mod_staff', 'support'] }).notNull().default('community'),
-  senderId: text('sender_id').references(() => users.id, { onDelete: 'set null' }),
+  senderId: text('sender_id').references(() => _users.id, { onDelete: 'set null' }),
   senderUsername: text('sender_username').notNull(),
   senderRole: text('sender_role').notNull().default('user'),
   message: text('message').notNull(),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
-export const emailOtps = sqliteTable('email_otps', {
+const _emailOtps = sqliteTable('email_otps', {
   id: text('id').primaryKey(),
   email: text('email').notNull(),
   codeHash: text('code_hash').notNull(),
@@ -232,23 +233,23 @@ export const emailOtps = sqliteTable('email_otps', {
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
-export const siteAnnouncements = sqliteTable('site_announcements', {
+const _siteAnnouncements = sqliteTable('site_announcements', {
   id: text('id').primaryKey(),
   message: text('message').notNull(),
-  albumId: text('album_id').references(() => albums.id, { onDelete: 'set null' }),
+  albumId: text('album_id').references(() => _albums.id, { onDelete: 'set null' }),
   imageUrls: text('image_urls'),
   isActive: integer('is_active').notNull().default(1),
   updatedBy: text('updated_by'),
   updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull(),
 });
 
-export const siteSettings = sqliteTable('site_settings', {
+const _siteSettings = sqliteTable('site_settings', {
   key: text('key').primaryKey(),
   value: text('value').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });
 
-export const blockedMediaFingerprints = sqliteTable('blocked_media_fingerprints', {
+const _blockedMediaFingerprints = sqliteTable('blocked_media_fingerprints', {
   id: text('id').primaryKey(),
   sha256: text('sha256'),
   perceptualHash: text('perceptual_hash'), // 64-bit hex dHash/pHash for images or pipe-separated keyframe hashes for video
@@ -258,21 +259,46 @@ export const blockedMediaFingerprints = sqliteTable('blocked_media_fingerprints'
   reason: text('reason'),
   sourceTicketId: text('source_ticket_id'),
   sourceReportId: text('source_report_id'),
-  blockedBy: text('blocked_by').references(() => users.id, { onDelete: 'set null' }),
+  blockedBy: text('blocked_by').references(() => _users.id, { onDelete: 'set null' }),
   isActive: integer('is_active').notNull().default(1),
   expiresAt: integer('expires_at', { mode: 'timestamp' }),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
-export const userStrikes = sqliteTable('user_strikes', {
+const _userStrikes = sqliteTable('user_strikes', {
   id: text('id').primaryKey(),
-  userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
+  userId: text('user_id').references(() => _users.id, { onDelete: 'cascade' }),
   ipAddress: text('ip_address'),
-  fingerprintId: text('fingerprint_id').references(() => blockedMediaFingerprints.id, { onDelete: 'set null' }),
+  fingerprintId: text('fingerprint_id').references(() => _blockedMediaFingerprints.id, { onDelete: 'set null' }),
   category: text('category').notNull(),
   actionTaken: text('action_taken').notNull(),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
+
+const _dbUrl = process.env.DATABASE_URL || '';
+const _isPg = _dbUrl.startsWith('postgres://') || _dbUrl.startsWith('postgresql://');
+
+export const users = (_isPg ? pgSchema.users : _users) as typeof _users;
+export const posts = (_isPg ? pgSchema.posts : _posts) as typeof _posts;
+export const albums = (_isPg ? pgSchema.albums : _albums) as typeof _albums;
+export const albumItems = (_isPg ? pgSchema.albumItems : _albumItems) as typeof _albumItems;
+export const mediaAssets = (_isPg ? pgSchema.mediaAssets : _mediaAssets) as typeof _mediaAssets;
+export const tags = (_isPg ? pgSchema.tags : _tags) as typeof _tags;
+export const postTags = (_isPg ? pgSchema.postTags : _postTags) as typeof _postTags;
+export const reports = (_isPg ? pgSchema.reports : _reports) as typeof _reports;
+export const moderationLogs = (_isPg ? pgSchema.moderationLogs : _moderationLogs) as typeof _moderationLogs;
+export const dmcaTickets = (_isPg ? pgSchema.dmcaTickets : _dmcaTickets) as typeof _dmcaTickets;
+export const dmcaMessages = (_isPg ? pgSchema.dmcaMessages : _dmcaMessages) as typeof _dmcaMessages;
+export const views = (_isPg ? pgSchema.views : _views) as typeof _views;
+export const likes = (_isPg ? pgSchema.likes : _likes) as typeof _likes;
+export const savedAlbums = (_isPg ? pgSchema.savedAlbums : _savedAlbums) as typeof _savedAlbums;
+export const comments = (_isPg ? pgSchema.comments : _comments) as typeof _comments;
+export const chatMessages = (_isPg ? pgSchema.chatMessages : _chatMessages) as typeof _chatMessages;
+export const emailOtps = (_isPg ? pgSchema.emailOtps : _emailOtps) as typeof _emailOtps;
+export const siteAnnouncements = (_isPg ? pgSchema.siteAnnouncements : _siteAnnouncements) as typeof _siteAnnouncements;
+export const siteSettings = (_isPg ? pgSchema.siteSettings : _siteSettings) as typeof _siteSettings;
+export const blockedMediaFingerprints = (_isPg ? pgSchema.blockedMediaFingerprints : _blockedMediaFingerprints) as typeof _blockedMediaFingerprints;
+export const userStrikes = (_isPg ? pgSchema.userStrikes : _userStrikes) as typeof _userStrikes;
 
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
