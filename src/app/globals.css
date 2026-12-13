@@ -410,3 +410,124 @@ html.light .skeleton-shimmer {
   background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
   background-size: 200% 100%;
 }
+
+/* ========================================================================= */
+/* BETA GLASSMORPHISM UI SYSTEM (Frost Drop, Sliding Controls, Jump Motion)  */
+/* ========================================================================= */
+@keyframes frostDrop {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.97);
+    filter: blur(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes springJump {
+  0% { transform: translateY(0) scale(1); }
+  45% { transform: translateY(-4px) scale(1.03); }
+  100% { transform: translateY(-2px) scale(1.015); }
+}
+
+.animate-frost-drop {
+  animation: frostDrop 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html.beta-glass body {
+  background-image:
+    radial-gradient(ellipse 85% 55% at 12% -10%, rgba(236, 72, 153, 0.19), transparent 60%),
+    radial-gradient(ellipse 75% 50% at 88% 5%, rgba(139, 92, 246, 0.2), transparent 60%),
+    radial-gradient(ellipse 60% 45% at 50% 95%, rgba(56, 189, 248, 0.12), transparent 65%);
+  background-attachment: fixed;
+}
+
+html.light.beta-glass body {
+  background-image:
+    radial-gradient(ellipse 85% 55% at 12% -10%, rgba(236, 72, 153, 0.12), transparent 60%),
+    radial-gradient(ellipse 75% 50% at 88% 5%, rgba(139, 92, 246, 0.12), transparent 60%),
+    radial-gradient(ellipse 60% 45% at 50% 95%, rgba(56, 189, 248, 0.08), transparent 65%);
+}
+
+html.beta-glass:not(.light) [class*="bg-zinc-950"]:not([data-lightbox="true"] *),
+html.beta-glass:not(.light) [class*="bg-zinc-900"]:not([data-lightbox="true"] *):not(.aspect-\[3\/4\] *),
+html.beta-glass:not(.light) [class*="bg-[#121216]"]:not([data-lightbox="true"] *),
+html.beta-glass:not(.light) [class*="bg-[#0c0d14]"]:not([data-lightbox="true"] *),
+html.beta-glass:not(.light) [class*="bg-[#101015]"]:not([data-lightbox="true"] *),
+html.beta-glass:not(.light) [class*="bg-[#0d0d11]"]:not([data-lightbox="true"] *),
+html.beta-glass:not(.light) [class*="bg-[#0f1118]"]:not([data-lightbox="true"] *),
+html.beta-glass:not(.light) [class*="bg-[#18181d]"]:not([data-lightbox="true"] *) {
+  background-color: rgba(18, 19, 28, 0.56) !important;
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  box-shadow:
+    0 12px 34px -12px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+html.beta-glass:not(.light) :where(input, select, textarea):not([data-lightbox="true"] *) {
+  background-color: rgba(15, 16, 24, 0.65) !important;
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+html.light.beta-glass [class*="bg-zinc-950"]:not([data-lightbox="true"] *),
+html.light.beta-glass [class*="bg-zinc-900"]:not([data-lightbox="true"] *):not(.aspect-\[3\/4\] *),
+html.light.beta-glass [class*="bg-[#121216]"]:not([data-lightbox="true"] *),
+html.light.beta-glass [class*="bg-[#0c0d14]"]:not([data-lightbox="true"] *),
+html.light.beta-glass [class*="bg-[#101015]"]:not([data-lightbox="true"] *),
+html.light.beta-glass [class*="bg-[#18181d]"]:not([data-lightbox="true"] *) {
+  background-color: rgba(255, 255, 255, 0.68) !important;
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  border-color: rgba(15, 23, 42, 0.11) !important;
+  box-shadow:
+    0 12px 30px -12px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.glass-hover {
+  position: relative;
+  overflow: hidden;
+  transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1),
+              background-color 0.22s ease,
+              border-color 0.22s ease,
+              box-shadow 0.28s ease;
+}
+
+.glass-hover::after {
+  content: '';
+  position: absolute;
+  inset: -40% auto -40% -70%;
+  width: 55%;
+  transform: skewX(-22deg);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18), transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+}
+
+.glass-hover:hover::after {
+  opacity: 1;
+  transform: translateX(340%) skewX(-22deg);
+}
+
+.glass-hover:hover {
+  transform: translateY(-2px) scale(1.015);
+  box-shadow: 0 14px 28px -8px rgba(236, 72, 153, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.glass-hover:active {
+  transform: translateY(0) scale(0.96);
+}
+
+.taskbar-slide-pill {
+  transition: transform 0.36s cubic-bezier(0.34, 1.56, 0.64, 1),
+              width 0.36s cubic-bezier(0.34, 1.56, 0.64, 1),
+              opacity 0.2s ease;
+}

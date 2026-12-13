@@ -10,10 +10,33 @@ export default function ContactPage() {
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [submitted, setSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmitted(true);
+    if (submitting) return;
+    setError(null);
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/contact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ topic, email, subject, message }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || 'Failed to send message. Please try again.');
+        return;
+      }
+      setSubmitted(true);
+      setSubject('');
+      setMessage('');
+    } catch {
+      setError('Network error while sending message.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -139,12 +162,19 @@ export default function ContactPage() {
             />
           </div>
 
+          {error && (
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs">
+              {error}
+            </div>
+          )}
+
           <button
             type="submit"
-            className="w-full py-3 px-6 rounded-lg bg-violet-600 hover:bg-violet-700 text-white font-bold text-xs border border-violet-500/40 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+            disabled={submitting}
+            className="w-full py-3 px-6 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white font-bold text-xs border border-violet-500/40 transition-colors flex items-center justify-center gap-2 cursor-pointer"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>Send Message</span>
+            <span>{submitting ? 'Sending...' : 'Send Message'}</span>
           </button>
         </form>
       )}

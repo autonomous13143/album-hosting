@@ -87,7 +87,11 @@ export default function LightboxPreview({
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(1);
-  const [zoomOrigin, setZoomOrigin] = useState('50% 50%');
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const didDragRef = useRef(false);
+  const lastTapRef = useRef<number>(0);
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
 
   // Custom video player state
@@ -149,13 +153,11 @@ export default function LightboxPreview({
       if (!overMedia && !event.ctrlKey) return;
       event.preventDefault();
       if (overMedia && current?.sourceType !== 'embed' && event.deltaY !== 0) {
-        const viewport = mediaViewportRef.current?.getBoundingClientRect();
-        if (viewport) {
-          const x = ((event.clientX - viewport.left) / viewport.width) * 100;
-          const y = ((event.clientY - viewport.top) / viewport.height) * 100;
-          setZoomOrigin(`${x}% ${y}%`);
-        }
-        setZoomLevel((level) => clampZoom(level + (event.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP)));
+        setZoomLevel((level) => {
+          const next = clampZoom(level + (event.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP));
+          if (next <= 1) setPan({ x: 0, y: 0 });
+          return next;
+        });
         revealControls();
       }
     };
@@ -173,18 +175,14 @@ export default function LightboxPreview({
       const dx = event.touches[0].clientX - event.touches[1].clientX;
       const dy = event.touches[0].clientY - event.touches[1].clientY;
       const distance = Math.hypot(dx, dy);
-      const viewport = mediaViewportRef.current?.getBoundingClientRect();
-      if (viewport) {
-        const centerX = (event.touches[0].clientX + event.touches[1].clientX) / 2;
-        const centerY = (event.touches[0].clientY + event.touches[1].clientY) / 2;
-        const x = ((centerX - viewport.left) / viewport.width) * 100;
-        const y = ((centerY - viewport.top) / viewport.height) * 100;
-        setZoomOrigin(`${x}% ${y}%`);
-      }
       const previousDistance = pinchDistance.current;
       pinchDistance.current = distance;
       if (previousDistance > 0) {
-        setZoomLevel((level) => clampZoom(level * (distance / previousDistance)));
+        setZoomLevel((level) => {
+          const next = clampZoom(level * (distance / previousDistance));
+          if (next <= 1) setPan({ x: 0, y: 0 });
+          return next;
+        });
       }
       revealControls();
     };
@@ -214,10 +212,13 @@ export default function LightboxPreview({
       event.preventDefault();
       if (event.key === '0') {
         setZoomLevel(1);
-        setZoomOrigin('50% 50%');
+        setPan({ x: 0, y: 0 });
       } else {
-        setZoomOrigin('50% 50%');
-        setZoomLevel((level) => clampZoom(level + (event.key === '-' ? -ZOOM_STEP : ZOOM_STEP)));
+        setZoomLevel((level) => {
+          const next = clampZoom(level + (event.key === '-' ? -ZOOM_STEP : ZOOM_STEP));
+          if (next <= 1) setPan({ x: 0, y: 0 });
+          return next;
+        });
       }
       revealControls();
     };
@@ -228,16 +229,46 @@ export default function LightboxPreview({
   useEffect(() => {
     queueMicrotask(() => {
       setZoomLevel(1);
-      setZoomOrigin('50% 50%');
+      setPan({ x: 0, y: 0 });
+      setIsDragging(false);
+      dragStartRef.current = null;
       setMobileActionsOpen(false);
     });
   }, [current?.id, current?.filePath]);
 
+  const clampPan = useCallback((nx: number, ny: number, zoom: number) => {
+    if (zoom <= 1) return { x: 0, y: 0 };
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const maxX = ((zoom - 1) * vw) / 2;
+    const maxY = ((zoom - 1) * vh) / 2;
+    return {
+      x: Math.min(maxX, Math.max(-maxX, nx)),
+      y: Math.min(maxY, Math.max(-maxY, ny)),
+    };
+  }, []);
+
   const changeZoom = (amount: number) => {
-    setZoomOrigin('50% 50%');
-    setZoomLevel((level) => clampZoom(level + amount));
+    setZoomLevel((level) => {
+      const next = clampZoom(level + amount);
+      if (next <= 1) setPan({ x: 0, y: 0 });
+      else setPan((p) => clampPan(p.x, p.y, next));
+      return next;
+    });
     revealControls();
   };
+
+  const toggleDoubleTapZoom = useCallback(() => {
+    if (current?.sourceType === 'embed') return;
+    setZoomLevel((level) => {
+      if (level > 1.1) {
+        setPan({ x: 0, y: 0 });
+        return 1;
+      }
+      return 2.5;
+    });
+    revealControls();
+  }, [current?.sourceType, revealControls]);
 
   const toggleFullscreen = async () => {
     revealControls();
@@ -296,13 +327,23 @@ export default function LightboxPreview({
       ref={rootRef}
       data-lightbox="true"
       data-lightbox-chrome="true"
-      className="fixed inset-0 z-[200] h-[100dvh] w-screen bg-black/80 backdrop-blur-2xl flex items-center justify-center p-3 sm:p-10 select-none overflow-hidden animate-fade-in"
+      className={`fixed inset-0 z-[200] h-[100dvh] w-screen bg-black/85 backdrop-blur-2xl flex items-center justify-center select-none overflow-hidden animate-fade-in ${
+        zoomLevel > 1 ? 'p-0' : 'p-3 sm:p-10'
+      }`}
       onContextMenu={(e) => e.preventDefault()}
       onClick={handleMediaAreaClick}
       onTouchStart={(e) => {
+        if (zoomLevel > 1) {
+          touchStartX.current = null;
+          return;
+        }
         touchStartX.current = e.touches.length === 1 ? (e.touches[0]?.clientX ?? null) : null;
       }}
       onTouchEnd={(e) => {
+        if (zoomLevel > 1) {
+          touchStartX.current = null;
+          return;
+        }
         if (touchStartX.current === null || mediaList.length <= 1) return;
         const endX = e.changedTouches[0]?.clientX ?? touchStartX.current;
         const diff = touchStartX.current - endX;
@@ -322,7 +363,7 @@ export default function LightboxPreview({
           revealControls();
         }}
       >
-        <div className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-zinc-900/80 backdrop-blur-xl border border-white/15 shadow-2xl">
+        <div className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/10 backdrop-blur-2xl border border-white/15 shadow-2xl">
           <span className="px-2 text-xs font-mono font-bold text-zinc-100">
             {index + 1} / {mediaList.length}
           </span>
@@ -352,7 +393,7 @@ export default function LightboxPreview({
               <ExternalLink className="w-4 h-4" />
             </a>
           )}
-          {!downloadsDisabled && (!current.sourceType || current.sourceType === 'upload') && (
+          {!downloadsDisabled && current.sourceType !== 'embed' && (
             <a
               href={downloadHref}
               download
@@ -393,7 +434,7 @@ export default function LightboxPreview({
                 type="button"
                 onClick={() => {
                   setZoomLevel(1);
-                  setZoomOrigin('50% 50%');
+                  setPan({ x: 0, y: 0 });
                   revealControls();
                 }}
                 className="min-w-10 px-1 py-1.5 rounded-full hover:bg-white/10 text-[10px] font-mono font-bold text-zinc-200 hover:text-white transition-colors cursor-pointer"
@@ -477,7 +518,7 @@ export default function LightboxPreview({
         }}
       >
         {current.sourceType !== 'embed' ? (
-          <div className="inline-flex items-center gap-1.5 p-1 rounded-full bg-zinc-900/90 backdrop-blur-xl border border-white/15 shadow-xl">
+          <div className="inline-flex items-center gap-1.5 p-1 rounded-full bg-white/10 backdrop-blur-2xl border border-white/15 shadow-xl">
             <button
               type="button"
               onClick={() => changeZoom(-ZOOM_STEP)}
@@ -491,7 +532,7 @@ export default function LightboxPreview({
               type="button"
               onClick={() => {
                 setZoomLevel(1);
-                setZoomOrigin('50% 50%');
+                setPan({ x: 0, y: 0 });
                 revealControls();
               }}
               className="min-w-12 h-10 px-1 rounded-full text-xs font-mono font-bold text-white"
@@ -555,7 +596,7 @@ export default function LightboxPreview({
               <ExternalLink className="w-4 h-4" /> Open external player
             </a>
           )}
-          {!downloadsDisabled && (!current.sourceType || current.sourceType === 'upload') && (
+          {!downloadsDisabled && current.sourceType !== 'embed' && (
             <a
               href={downloadHref}
               download
@@ -598,13 +639,63 @@ export default function LightboxPreview({
         </button>
       )}
 
-      {/* Centered Rounded Media Card (hotpic1.cc layout) */}
+      {/* Centered Rounded Media Card (expands to full edge-to-edge viewport when zoomed > 1) */}
       <div
         ref={mediaViewportRef}
         data-lightbox-media-viewport="true"
-        className="relative rounded-2xl overflow-hidden bg-black/90 border border-white/10 shadow-[0_24px_80px_rgba(0,0,0,0.85)] animate-scale-in flex items-center justify-center max-w-[94vw] sm:max-w-[90vw] max-h-[70dvh] sm:max-h-[80dvh]"
+        className={`relative flex items-center justify-center ${
+          zoomLevel > 1
+            ? 'w-screen h-[100dvh] max-w-none max-h-none rounded-none bg-transparent border-0 shadow-none overflow-visible touch-none cursor-grab active:cursor-grabbing'
+            : 'rounded-2xl overflow-hidden bg-black/90 border border-white/10 shadow-[0_24px_80px_rgba(0,0,0,0.85)] animate-scale-in max-w-[94vw] sm:max-w-[90vw] max-h-[70dvh] sm:max-h-[80dvh]'
+        }`}
+        onPointerDown={(e) => {
+          if (zoomLevel <= 1 || current.sourceType === 'embed') return;
+          if ((e.target as HTMLElement)?.closest('button, input, a')) return;
+          e.stopPropagation();
+          didDragRef.current = false;
+          setIsDragging(true);
+          dragStartRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
+          (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (!isDragging || !dragStartRef.current || zoomLevel <= 1) return;
+          const dx = e.clientX - dragStartRef.current.x;
+          const dy = e.clientY - dragStartRef.current.y;
+          if (Math.abs(dx) > 4 || Math.abs(dy) > 4) didDragRef.current = true;
+          setPan(clampPan(dragStartRef.current.panX + dx, dragStartRef.current.panY + dy, zoomLevel));
+        }}
+        onPointerUp={(e) => {
+          if (isDragging) {
+            setIsDragging(false);
+            dragStartRef.current = null;
+            (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+          }
+        }}
+        onPointerCancel={() => {
+          setIsDragging(false);
+          dragStartRef.current = null;
+        }}
+        onDoubleClick={(e) => {
+          if (current.mediaType === 'image') {
+            e.stopPropagation();
+            toggleDoubleTapZoom();
+          }
+        }}
         onClick={(e) => {
           e.stopPropagation();
+          if (didDragRef.current) {
+            didDragRef.current = false;
+            return;
+          }
+          if (current.mediaType === 'image') {
+            const now = Date.now();
+            if (now - lastTapRef.current < 280) {
+              lastTapRef.current = 0;
+              toggleDoubleTapZoom();
+              return;
+            }
+            lastTapRef.current = now;
+          }
           if (current.mediaType === 'video' && current.sourceType === 'embed') {
             return;
           }
@@ -648,8 +739,10 @@ export default function LightboxPreview({
               draggable={false}
               referrerPolicy="no-referrer"
               onError={() => setFailedSrc(current.posterPath || current.filePath)}
-              className="max-w-[94vw] sm:max-w-[90vw] max-h-[70dvh] sm:max-h-[80dvh] w-auto h-auto object-contain block transition-transform duration-150 origin-center"
-              style={{ transform: `scale(${zoomLevel})`, transformOrigin: zoomOrigin }}
+              className={`${
+                zoomLevel > 1 ? 'max-w-[100vw] max-h-[100dvh]' : 'max-w-[94vw] sm:max-w-[90vw] max-h-[70dvh] sm:max-h-[80dvh]'
+              } w-auto h-auto object-contain block origin-center ${isDragging ? 'transition-none' : 'transition-transform duration-150'}`}
+              style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoomLevel})`, transformOrigin: '50% 50%' }}
             />
           )
         ) : current.sourceType === 'embed' ? (
@@ -661,7 +754,7 @@ export default function LightboxPreview({
             allowFullScreen
             referrerPolicy="strict-origin-when-cross-origin"
             className="w-[90vw] sm:w-[88vw] max-w-5xl h-[52vw] min-h-[220px] sm:min-h-[300px] max-h-[62dvh] sm:max-h-[78dvh] border-0 bg-black block transition-transform duration-150 origin-center"
-            style={{ transform: `scale(${zoomLevel})`, transformOrigin: zoomOrigin }}
+            style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoomLevel})`, transformOrigin: '50% 50%' }}
           />
         ) : (
           <div className="relative flex items-center justify-center max-w-[94vw] sm:max-w-[90vw] max-h-[70dvh] sm:max-h-[80dvh]">
@@ -691,8 +784,10 @@ export default function LightboxPreview({
                   goNext();
                 }
               }}
-              className="max-w-[94vw] sm:max-w-[90vw] max-h-[70dvh] sm:max-h-[80dvh] w-auto h-auto object-contain block bg-black transition-transform duration-150 origin-center"
-              style={{ transform: `scale(${zoomLevel})`, transformOrigin: zoomOrigin }}
+              className={`${
+                zoomLevel > 1 ? 'max-w-[100vw] max-h-[100dvh]' : 'max-w-[94vw] sm:max-w-[90vw] max-h-[70dvh] sm:max-h-[80dvh]'
+              } w-auto h-auto object-contain block bg-black origin-center ${isDragging ? 'transition-none' : 'transition-transform duration-150'}`}
+              style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoomLevel})`, transformOrigin: '50% 50%' }}
             />
 
             {/* Centered Play Button overlay when paused */}

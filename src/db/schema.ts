@@ -242,6 +242,38 @@ export const siteAnnouncements = sqliteTable('site_announcements', {
   updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull(),
 });
 
+export const siteSettings = sqliteTable('site_settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
+
+export const blockedMediaFingerprints = sqliteTable('blocked_media_fingerprints', {
+  id: text('id').primaryKey(),
+  sha256: text('sha256'),
+  perceptualHash: text('perceptual_hash'), // 64-bit hex dHash/pHash for images or pipe-separated keyframe hashes for video
+  externalUrlHash: text('external_url_hash'),
+  mediaType: text('media_type', { enum: ['image', 'video', 'external'] }).notNull(),
+  category: text('category', { enum: ['dmca', 'non_consensual', 'csam_illegal', 'other'] }).notNull(),
+  reason: text('reason'),
+  sourceTicketId: text('source_ticket_id'),
+  sourceReportId: text('source_report_id'),
+  blockedBy: text('blocked_by').references(() => users.id, { onDelete: 'set null' }),
+  isActive: integer('is_active').notNull().default(1),
+  expiresAt: integer('expires_at', { mode: 'timestamp' }),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
+export const userStrikes = sqliteTable('user_strikes', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
+  ipAddress: text('ip_address'),
+  fingerprintId: text('fingerprint_id').references(() => blockedMediaFingerprints.id, { onDelete: 'set null' }),
+  category: text('category').notNull(),
+  actionTaken: text('action_taken').notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 

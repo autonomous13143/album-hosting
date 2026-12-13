@@ -125,7 +125,7 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
   return (
     <div
       data-overlay="true"
-      className="group relative flex flex-col rounded-2xl bg-[#121216] border border-zinc-800/80 hover:border-pink-500/70 transition-all duration-200 overflow-hidden shadow-sm"
+      className="glass-hover group relative flex flex-col rounded-2xl bg-[#121216] border border-zinc-800/80 hover:border-pink-500/70 transition-all duration-200 overflow-hidden shadow-sm"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
     >

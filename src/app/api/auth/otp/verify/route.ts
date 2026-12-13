@@ -117,8 +117,14 @@ export async function POST(request: Request) {
         });
         userRecord = (await db.select().from(users).where(eq(users.id, userId)).limit(1))[0];
       } else {
+        if (userRecord.role === 'anonymous') {
+          return NextResponse.json({ error: 'Account cannot sign in via OTP.' }, { status: 403 });
+        }
         if (userRecord.status === 'banned' && (!userRecord.banExpiresAt || userRecord.banExpiresAt > now)) {
           return NextResponse.json({ error: 'Account has been banned.' }, { status: 403 });
+        }
+        if (userRecord.status !== 'active' && userRecord.status !== 'banned') {
+          return NextResponse.json({ error: `Account is ${userRecord.status}. Access denied.` }, { status: 403 });
         }
         await db
           .update(users)

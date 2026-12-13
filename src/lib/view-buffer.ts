@@ -3,8 +3,10 @@ import { db } from '@/db';
 import { albums } from '@/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { getClientIp } from './auth';
+import { getRedis } from './redis';
 
 const VIEW_DEDUPE_TTL_MS = 30 * 60 * 1000;
+const VIEW_DEDUPE_TTL_SEC = 30 * 60;
 const FLUSH_INTERVAL_MS = 10_000;
 const MAX_DEDUPE_ENTRIES = 100_000;
 
@@ -25,10 +27,6 @@ function pruneDedupeMap(now: number): void {
   }
 }
 
-/**
- * Records a debounced (30m) album view in memory and queues an atomic
- * batched increment instead of executing 3 synchronous DB queries per GET.
- */
 export function recordAlbumViewBuffered(
   albumId: string,
   request: Request,
@@ -42,6 +40,20 @@ export function recordAlbumViewBuffered(
     .createHash('sha256')
     .update(`album_view_${viewerIdentifier}_${albumId}`)
     .digest('hex');
+
+  const redis = getRedis();
+  if (redis) {
+    // Non-blocking Redis dedupe + counter increment for 10k-user multi-worker deployments
+    void redis
+      .set(`view:dedupe:${sessionHash}`, '1', 'EX', VIEW_DEDUPE_TTL_SEC, 'NX')
+      .then((res) => {
+        if (res === 'OK') {
+          return redis.hincrby('views:pending', albumId, 1);
+        }
+      })
+      .catch(() => {});
+    return true;
+  }
 
   const existingExpiry = recentViewHashes.get(sessionHash);
   if (existingExpiry && existingExpiry > now) {
@@ -61,7 +73,34 @@ export function getPendingViewCount(albumId: string): number {
 }
 
 export async function flushPendingViews(): Promise<number> {
-  if (flushInFlight || pendingViewCounts.size === 0) return 0;
+  if (flushInFlight) return 0;
+
+  const redis = getRedis();
+  if (redis) {
+    flushInFlight = true;
+    try {
+      const pending = await redis.hgetall('views:pending');
+      const entries = Object.entries(pending).filter(([, v]) => Number(v) > 0);
+      if (entries.length === 0) return 0;
+      await redis.del('views:pending');
+      let flushed = 0;
+      for (const [albumId, rawDelta] of entries) {
+        const delta = Number(rawDelta);
+        if (!Number.isFinite(delta) || delta <= 0) continue;
+        await db
+          .update(albums)
+          .set({ viewCount: sql`${albums.viewCount} + ${delta}` })
+          .where(eq(albums.id, albumId))
+          .then(() => { flushed++; })
+          .catch(() => redis.hincrby('views:pending', albumId, delta));
+      }
+      return flushed;
+    } finally {
+      flushInFlight = false;
+    }
+  }
+
+  if (pendingViewCounts.size === 0) return 0;
   flushInFlight = true;
   const snapshot = Array.from(pendingViewCounts.entries());
   pendingViewCounts.clear();
@@ -77,7 +116,6 @@ export async function flushPendingViews(): Promise<number> {
           .where(eq(albums.id, albumId));
         flushedAlbums++;
       } catch {
-        // Re-queue failed increments so views aren't lost on transient DB busy
         pendingViewCounts.set(albumId, (pendingViewCounts.get(albumId) || 0) + delta);
       }
     }

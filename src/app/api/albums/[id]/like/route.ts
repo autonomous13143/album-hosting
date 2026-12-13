@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { albums, likes } from '@/db/schema';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 import { getCurrentUser, getClientIp } from '@/lib/auth';
 import crypto from 'crypto';
 
@@ -58,39 +58,45 @@ export async function POST(request: Request, { params }: RouteParams) {
       .update(`album_like_${getClientIp(request)}_${request.headers.get('user-agent') || 'unknown'}`)
       .digest('hex');
 
-    // Check existing like
-    const existing = await db
-      .select()
-      .from(likes)
-      .where(
-        user
-          ? and(eq(likes.albumId, id), eq(likes.userId, user.userId))
-          : and(eq(likes.albumId, id), eq(likes.sessionHash, viewerHash))
-      )
-      .limit(1);
+    const result = await db.transaction(async (tx) => {
+      const existing = await tx
+        .select()
+        .from(likes)
+        .where(
+          user
+            ? and(eq(likes.albumId, id), eq(likes.userId, user.userId))
+            : and(eq(likes.albumId, id), eq(likes.sessionHash, viewerHash))
+        )
+        .limit(1);
 
-    let newCount = currentAlbum.likeCount;
-    let liked = false;
+      if (existing.length > 0) {
+        await tx.delete(likes).where(eq(likes.id, existing[0].id));
+        const [updated] = await tx
+          .update(albums)
+          .set({
+            likeCount: sql`CASE WHEN ${albums.likeCount} > 0 THEN ${albums.likeCount} - 1 ELSE 0 END`,
+          })
+          .where(eq(albums.id, id))
+          .returning({ likeCount: albums.likeCount });
+        return { liked: false, likeCount: updated?.likeCount ?? 0 };
+      }
 
-    if (existing.length > 0) {
-      // Toggle off / Unlike
-      await db.delete(likes).where(eq(likes.id, existing[0].id));
-      newCount = Math.max(0, currentAlbum.likeCount - 1);
-      await db.update(albums).set({ likeCount: newCount }).where(eq(albums.id, id));
-      liked = false;
-    } else {
-      // Like entire album
-      await db.insert(likes).values({
+      await tx.insert(likes).values({
         id: crypto.randomUUID(),
         albumId: id,
         userId: user ? user.userId : null,
         sessionHash: user ? null : viewerHash,
         createdAt: new Date(),
       });
-      newCount = currentAlbum.likeCount + 1;
-      await db.update(albums).set({ likeCount: newCount }).where(eq(albums.id, id));
-      liked = true;
-    }
+      const [updated] = await tx
+        .update(albums)
+        .set({ likeCount: sql`${albums.likeCount} + 1` })
+        .where(eq(albums.id, id))
+        .returning({ likeCount: albums.likeCount });
+      return { liked: true, likeCount: updated?.likeCount ?? currentAlbum.likeCount + 1 };
+    });
+
+    const { liked, likeCount: newCount } = result;
 
     return NextResponse.json({
       success: true,

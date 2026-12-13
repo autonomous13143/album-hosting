@@ -6,6 +6,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Check,
+  CheckCircle2,
   X,
   Trash2,
   Eye,
@@ -1177,14 +1178,18 @@ export default function ModerationPortalPage() {
                       {rep.album?.media && <MediaStrip albumId={rep.album.id} media={rep.album.media} />}
 
                       <div className="flex flex-wrap items-center gap-2 pt-1">
-                        {rep.status === 'pending' && (
+                        {rep.status === 'pending' ? (
                           <>
                             <button
                               onClick={() => void handleUpdateReport(rep.id, 'resolved', true)}
-                              className="px-3 py-1.5 rounded-full bg-zinc-900 hover:bg-amber-500/20 border border-zinc-700 hover:border-amber-500/50 text-zinc-200 hover:text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                              className={`px-3 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer border transition-all ${
+                                rep.album?.status === 'restricted'
+                                  ? 'bg-amber-500 text-zinc-950 border-amber-300 shadow-lg shadow-amber-500/25'
+                                  : 'bg-zinc-900 hover:bg-amber-500/20 border-zinc-700 hover:border-amber-500/50 text-zinc-200 hover:text-amber-300'
+                              }`}
                             >
                               <Lock className="w-3.5 h-3.5" />
-                              <span>Restrict</span>
+                              <span>{rep.album?.status === 'restricted' ? 'Restricted ✓' : 'Restrict'}</span>
                             </button>
                             <button
                               onClick={() => void handleUpdateReport(rep.id, 'dismissed', false)}
@@ -1194,6 +1199,17 @@ export default function ModerationPortalPage() {
                               <span>Dismiss</span>
                             </button>
                           </>
+                        ) : (
+                          <span
+                            className={`px-3 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 border ${
+                              rep.status === 'resolved'
+                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50 shadow-sm shadow-emerald-500/20'
+                                : 'bg-zinc-900/90 text-zinc-500 border-zinc-800'
+                            }`}
+                          >
+                            {rep.status === 'resolved' ? <CheckCircle2 className="w-3.5 h-3.5" /> : <X className="w-3.5 h-3.5" />}
+                            <span>{rep.status === 'resolved' ? 'Action Taken: Resolved ✓' : 'Action Taken: Dismissed ✓'}</span>
+                          </span>
                         )}
                         {isAdmin && (
                           <button
@@ -1310,36 +1326,62 @@ export default function ModerationPortalPage() {
 
                       {ticket.targetAlbum && <MediaStrip albumId={ticket.targetAlbum.id} media={ticket.targetAlbum.media} />}
 
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <button
-                          onClick={() => void handleOpenTicket(ticket)}
-                          className="px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                          <span>Reply / Details</span>
-                        </button>
-                        <button
-                          onClick={() => void handleDmcaQuickAction(ticket, 'hold')}
-                          className="px-3 py-1.5 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <PauseCircle className="w-3.5 h-3.5 text-sky-400" />
-                          <span>Hold for User Reply</span>
-                        </button>
-                        <button
-                          onClick={() => void handleDmcaQuickAction(ticket, 'restrict')}
-                          className="px-3 py-1.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Lock className="w-3.5 h-3.5" />
-                          <span>Restrict</span>
-                        </button>
-                        <button
-                          onClick={() => void handleDmcaQuickAction(ticket, 'reject')}
-                          className="px-3 py-1.5 rounded-full bg-pink-600/20 hover:bg-pink-600/30 border border-pink-500/40 text-pink-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                          <span>Reject</span>
-                        </button>
-                      </div>
+                      {(() => {
+                        const isCompleted = isCompletedDmcaStatus(ticket.status);
+                        const isRejected = isRejectedDmcaStatus(ticket.status);
+                        const isAlbumRestricted = ticket.targetAlbum?.status === 'restricted';
+                        return (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <button
+                              onClick={() => void handleOpenTicket(ticket)}
+                              className="px-3 py-1.5 rounded-full bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              <span>Reply / Details</span>
+                            </button>
+                            <button
+                              disabled={isCompleted || isRejected}
+                              onClick={() => void handleDmcaQuickAction(ticket, 'hold')}
+                              className={`px-3 py-1.5 rounded-full border text-xs font-bold inline-flex items-center gap-1 transition-all ${
+                                isCompleted || isRejected
+                                  ? 'bg-zinc-950 border-zinc-800/70 text-zinc-600 cursor-not-allowed opacity-60'
+                                  : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200 cursor-pointer'
+                              }`}
+                            >
+                              <PauseCircle className="w-3.5 h-3.5 text-sky-400" />
+                              <span>Hold for User Reply</span>
+                            </button>
+                            <button
+                              disabled={isCompleted || isRejected || isAlbumRestricted}
+                              onClick={() => void handleDmcaQuickAction(ticket, 'restrict')}
+                              className={`px-3 py-1.5 rounded-full border text-xs font-bold inline-flex items-center gap-1 transition-all ${
+                                isAlbumRestricted || isCompleted
+                                  ? 'bg-amber-500 text-zinc-950 border-amber-300 shadow-lg shadow-amber-500/25 cursor-default'
+                                  : isRejected
+                                  ? 'bg-zinc-950 border-zinc-800/70 text-zinc-600 cursor-not-allowed opacity-60'
+                                  : 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-500/40 text-amber-300 cursor-pointer'
+                              }`}
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>{isCompleted ? 'Takedown Completed ✓' : isAlbumRestricted ? 'Restricted ✓' : 'Restrict'}</span>
+                            </button>
+                            <button
+                              disabled={isCompleted || isRejected}
+                              onClick={() => void handleDmcaQuickAction(ticket, 'reject')}
+                              className={`px-3 py-1.5 rounded-full border text-xs font-bold inline-flex items-center gap-1 transition-all ${
+                                isRejected
+                                  ? 'bg-pink-600 text-white border-pink-400 shadow-lg shadow-pink-500/25 cursor-default'
+                                  : isCompleted
+                                  ? 'bg-zinc-950 border-zinc-800/70 text-zinc-600 cursor-not-allowed opacity-60'
+                                  : 'bg-pink-600/20 hover:bg-pink-600/30 border-pink-500/40 text-pink-300 cursor-pointer'
+                              }`}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>{isRejected ? 'Rejected ✓' : 'Reject'}</span>
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}

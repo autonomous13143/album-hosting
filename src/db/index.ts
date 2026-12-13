@@ -1,16 +1,33 @@
 import { createClient, type Client } from '@libsql/client';
-import { drizzle } from 'drizzle-orm/libsql';
+import { drizzle as drizzleLibsql } from 'drizzle-orm/libsql';
+import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
 import * as schema from './schema';
+import * as pgSchema from './schema.pg';
 import path from 'path';
 
 const dbUrl = process.env.DATABASE_URL || `file:${path.join(process.cwd(), 'local.db')}`;
+export const isPostgresDb = dbUrl.startsWith('postgres://') || dbUrl.startsWith('postgresql://');
 
-export const client: Client = createClient({
-  url: dbUrl,
-  ...(process.env.TURSO_AUTH_TOKEN ? { authToken: process.env.TURSO_AUTH_TOKEN } : {}),
-});
+export const pgPool: Pool | null = isPostgresDb
+  ? new Pool({
+      connectionString: dbUrl,
+      max: Number(process.env.PG_POOL_MAX || 25),
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 5_000,
+    })
+  : null;
 
-export const db = drizzle(client, { schema });
+export const client: Client = isPostgresDb
+  ? (null as unknown as Client)
+  : createClient({
+      url: dbUrl,
+      ...(process.env.TURSO_AUTH_TOKEN ? { authToken: process.env.TURSO_AUTH_TOKEN } : {}),
+    });
+
+export const db = (isPostgresDb && pgPool
+  ? drizzlePg(pgPool, { schema: pgSchema })
+  : drizzleLibsql(client, { schema })) as ReturnType<typeof drizzleLibsql<typeof schema>>;
 
 /**
  * Ensures all required database tables and columns exist.
@@ -358,9 +375,56 @@ async function initializeDb() {
   await client.execute('CREATE INDEX IF NOT EXISTS idx_saved_albums_user_created ON saved_albums(user_id, created_at DESC)');
   await client.execute('CREATE INDEX IF NOT EXISTS idx_comments_album_created ON comments(album_id, created_at)');
   await client.execute('CREATE INDEX IF NOT EXISTS idx_dmca_messages_ticket_created ON dmca_messages(ticket_id, created_at)');
+  await client.execute('CREATE INDEX IF NOT EXISTS idx_albums_slug ON albums(slug)');
+  await client.execute('CREATE INDEX IF NOT EXISTS idx_chat_channel_created ON chat_messages(channel, created_at DESC)');
+  await client.execute('CREATE INDEX IF NOT EXISTS idx_modlogs_entity_created ON moderation_logs(entity_id, entity_type, action, created_at DESC)');
+  await client.execute('CREATE INDEX IF NOT EXISTS idx_media_reels_created ON media_assets(media_type, source_type, created_at DESC)');
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS site_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    )
+  `);
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS blocked_media_fingerprints (
+      id TEXT PRIMARY KEY,
+      sha256 TEXT,
+      perceptual_hash TEXT,
+      external_url_hash TEXT,
+      media_type TEXT NOT NULL,
+      category TEXT NOT NULL,
+      reason TEXT,
+      source_ticket_id TEXT,
+      source_report_id TEXT,
+      blocked_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      expires_at INTEGER,
+      created_at INTEGER NOT NULL
+    )
+  `);
+  await ensureColumn('blocked_media_fingerprints', 'expires_at INTEGER');
+  await client.execute('CREATE INDEX IF NOT EXISTS idx_blocked_fp_sha256 ON blocked_media_fingerprints(sha256)');
+  await client.execute('CREATE INDEX IF NOT EXISTS idx_blocked_fp_url ON blocked_media_fingerprints(external_url_hash)');
+  await client.execute('CREATE INDEX IF NOT EXISTS idx_blocked_fp_active ON blocked_media_fingerprints(is_active, media_type)');
+  await client.execute(`
+    CREATE TABLE IF NOT EXISTS user_strikes (
+      id TEXT PRIMARY KEY,
+      user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+      ip_address TEXT,
+      fingerprint_id TEXT REFERENCES blocked_media_fingerprints(id) ON DELETE SET NULL,
+      category TEXT NOT NULL,
+      action_taken TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )
+  `);
+  await client.execute('CREATE INDEX IF NOT EXISTS idx_user_strikes_user ON user_strikes(user_id, created_at DESC)');
 }
 
 export function ensureDbInitialized() {
+  if (isPostgresDb) {
+    return Promise.resolve();
+  }
   if (!initializationPromise) {
     initializationPromise = initializeDb().catch((error) => {
       initializationPromise = null;

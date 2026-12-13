@@ -24,7 +24,7 @@ describe('Albums Staging, Anonymous Limits & Claim Logic', () => {
 
   it('generates valid claim tokens matching the CLAIM-YYYY-XXXXXX format', () => {
     const token = generateClaimToken();
-    expect(token).toMatch(/^CLAIM-\d{4}-[A-F0-9]{6}$/);
+    expect(token).toMatch(/^CLAIM-\d{4}-[A-F0-9]{32}$/);
     const token2 = generateClaimToken();
     expect(token2).not.toBe(token);
   });

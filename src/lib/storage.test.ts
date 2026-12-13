@@ -29,7 +29,7 @@ describe('Storage & File Validation with Strict Limits', () => {
     expect(MAX_ANONYMOUS_ALBUM_SIZE).toBe(500 * 1024 * 1024);
 
     const claimToken = generateClaimToken();
-    expect(claimToken).toMatch(/^CLAIM-\d{4}-[A-F0-9]{6}$/);
+    expect(claimToken).toMatch(/^CLAIM-\d{4}-[A-F0-9]{32}$/);
   });
 
   it('generates sequential album-based formatted names', () => {

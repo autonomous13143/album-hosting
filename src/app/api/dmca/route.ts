@@ -1,11 +1,105 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
-import { dmcaTickets, dmcaMessages, albums, moderationLogs } from '@/db/schema';
-import { eq, asc, or } from 'drizzle-orm';
-import { getCurrentUser, canModerate } from '@/lib/auth';
+import { dmcaTickets, dmcaMessages, albums, posts, albumItems, mediaAssets, moderationLogs } from '@/db/schema';
+import { eq, asc, or, inArray, like } from 'drizzle-orm';
+import { getCurrentUser, canModerate, isAdmin } from '@/lib/auth';
 import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
 import { invalidateCachePrefix } from '@/lib/cache';
+import { collectAlbumFiles, removeFiles } from '@/lib/purge';
+import { UPLOAD_DIR } from '@/lib/storage';
+import { parseAlbumIdentifier } from '@/lib/seo';
+import {
+  computeImageDHash,
+  computeVideoKeyframeHashes,
+  registerBlockedFingerprint,
+} from '@/lib/fingerprint';
+import { getNormalizedDmcaStatus, isPendingDmcaStatus } from '@/lib/dmca';
+import fs from 'fs';
+import path from 'path';
 import crypto from 'crypto';
+
+async function captureAlbumFingerprints90d(
+  targetId: string,
+  postIds: string[],
+  reason: string,
+  sourceTicketId: string,
+  moderatorId: string
+): Promise<void> {
+  const cond = postIds.length > 0
+    ? or(eq(mediaAssets.albumId, targetId), inArray(mediaAssets.postId, postIds))
+    : eq(mediaAssets.albumId, targetId);
+  const targetAssets = await db.select().from(mediaAssets).where(cond);
+  for (const asset of targetAssets) {
+    let pHash: string | null = null;
+    if (asset.sourceType === 'upload') {
+      const diskPath = path.join(UPLOAD_DIR, path.basename(asset.filePath));
+      if (fs.existsSync(diskPath)) {
+        if (asset.mediaType === 'image') {
+          const buf = await fs.promises.readFile(diskPath).catch(() => null);
+          if (buf) pHash = await computeImageDHash(buf);
+        } else if (asset.mediaType === 'video') {
+          pHash = await computeVideoKeyframeHashes(diskPath);
+        }
+      }
+    }
+    await registerBlockedFingerprint({
+      sha256: asset.fileHash,
+      perceptualHash: pHash,
+      externalUrl: asset.sourceType !== 'upload' ? asset.filePath : null,
+      mediaType: asset.sourceType === 'upload' ? asset.mediaType : 'external',
+      category: 'dmca',
+      reason,
+      sourceTicketId,
+      blockedBy: moderatorId,
+    });
+  }
+}
+
+async function resolveAlbumIdsFromUrls(rawUrls: string, fallbackAlbumId?: string | null): Promise<string[]> {
+  const ids = new Set<string>();
+  if (fallbackAlbumId) ids.add(fallbackAlbumId);
+
+  const matches = [...rawUrls.matchAll(/\/albums\/([a-zA-Z0-9_%-]+)/g)];
+  for (const m of matches) {
+    const candidate = m[1];
+    if (!candidate) continue;
+
+    const parsed = parseAlbumIdentifier(candidate);
+    if (parsed.idPrefix) {
+      const byPrefix = await db
+        .select({ id: albums.id })
+        .from(albums)
+        .where(like(albums.id, `${parsed.idPrefix}%`))
+        .limit(5);
+      if (byPrefix.length > 0) {
+        ids.add(byPrefix[0].id);
+        continue;
+      }
+    }
+
+    const direct = await db
+      .select({ id: albums.id })
+      .from(albums)
+      .where(or(eq(albums.id, parsed.raw), eq(albums.slug, parsed.raw)))
+      .limit(1);
+    if (direct.length > 0) {
+      ids.add(direct[0].id);
+      continue;
+    }
+
+    if (parsed.slugPart) {
+      const slugRows = await db
+        .select({ id: albums.id })
+        .from(albums)
+        .where(eq(albums.slug, parsed.slugPart))
+        .limit(10);
+      if (slugRows.length > 0) {
+        ids.add(slugRows[0].id);
+      }
+    }
+  }
+  return [...ids];
+}
 
 function sanitizeLegacyProof(text: string) {
   return text.replace(/\s*\[Claimant Photo ID \/ Proof URL:[^\]]*\]/gi, '').trim();
@@ -154,9 +248,9 @@ export async function POST(request: Request) {
         createdAt: now,
       });
 
-      // If claimant replied with additional info/clarification, keep or move status to pending
+      // Never allow non-staff replies to reopen already completed/rejected tickets
       const updates: { updatedAt: Date; status?: 'pending' } = { updatedAt: now };
-      if (!isStaff) {
+      if (!isStaff && isPendingDmcaStatus(ticket.status)) {
         updates.status = 'pending';
       }
 
@@ -181,7 +275,7 @@ export async function POST(request: Request) {
     // 2. Staff Ticket Deletion Action (Admin Only)
     if (body.action === 'delete_ticket') {
       const currentUser = await getCurrentUser();
-      if (!currentUser || currentUser.role !== 'admin') {
+      if (!currentUser || !isAdmin(currentUser)) {
         return NextResponse.json(
           { error: 'Only administrators can permanently delete DMCA records.' },
           { status: 403 }
@@ -189,13 +283,25 @@ export async function POST(request: Request) {
       }
 
       const { ticketId, token } = body;
-      if (ticketId) {
-        await db.delete(dmcaTickets).where(eq(dmcaTickets.id, ticketId));
-      } else if (token) {
-        await db.delete(dmcaTickets).where(eq(dmcaTickets.token, token.trim().toUpperCase()));
-      } else {
+      let targetTicketId = ticketId as string | undefined;
+      if (!targetTicketId && token) {
+        const found = await db.select({ id: dmcaTickets.id }).from(dmcaTickets).where(eq(dmcaTickets.token, token.trim().toUpperCase())).limit(1);
+        targetTicketId = found[0]?.id;
+      }
+      if (!targetTicketId) {
         return NextResponse.json({ error: 'ticketId or token is required.' }, { status: 400 });
       }
+
+      await db.delete(dmcaTickets).where(eq(dmcaTickets.id, targetTicketId));
+      await db.insert(moderationLogs).values({
+        id: crypto.randomUUID(),
+        entityId: targetTicketId,
+        entityType: 'album',
+        moderatorId: currentUser.userId,
+        action: 'delete',
+        reason: `DMCA ticket permanently deleted by admin (${token || targetTicketId}).`,
+        createdAt: now,
+      });
 
       return NextResponse.json({
         success: true,
@@ -213,8 +319,7 @@ export async function POST(request: Request) {
         );
       }
 
-      const { ticketId, token, status: rawStatus, resolutionReason, restrictAlbum } = body;
-      const { getNormalizedDmcaStatus } = await import('@/lib/dmca');
+      const { ticketId, token, status: rawStatus, resolutionReason, restrictAlbum, blockFingerprints = true } = body;
       const normalizedStatus = getNormalizedDmcaStatus(rawStatus);
 
       if (!resolutionReason || !resolutionReason.trim()) {
@@ -245,13 +350,35 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'DMCA ticket not found.' }, { status: 404 });
       }
 
-      // Update ticket status, resolution reason, and handledBy
+      const targetAlbumIds = await resolveAlbumIdsFromUrls(ticket.infringingUrls, ticket.targetAlbumId);
+      if (targetAlbumIds.length > 0 && (normalizedStatus === 'completed' || restrictAlbum)) {
+        const targetAlbums = await db
+          .select({ id: albums.id, visibility: albums.visibility, pinHash: albums.pinHash })
+          .from(albums)
+          .where(inArray(albums.id, targetAlbumIds));
+        const hasPrivateTarget = targetAlbums.some((a) => a.visibility !== 'public' || Boolean(a.pinHash));
+        if (hasPrivateTarget && !isAdmin(currentUser)) {
+          return NextResponse.json(
+            { error: 'Only administrators can enforce DMCA actions on private or PIN-protected albums.' },
+            { status: 403 }
+          );
+        }
+        if (normalizedStatus === 'completed' && !isAdmin(currentUser)) {
+          return NextResponse.json(
+            { error: 'Only administrators can execute permanent DMCA takedown purges. Moderators may quarantine/restrict pending admin purge.' },
+            { status: 403 }
+          );
+        }
+      }
+
+      // Update ticket status, resolution reason, handledBy, and backfill targetAlbumId if resolved
       await db
         .update(dmcaTickets)
         .set({
           status: normalizedStatus as 'pending' | 'completed' | 'rejected',
           resolutionReason: resolutionReason.trim(),
           handledBy: currentUser.userId,
+          ...( !ticket.targetAlbumId && targetAlbumIds[0] ? { targetAlbumId: targetAlbumIds[0] } : {} ),
           updatedAt: now,
         })
         .where(eq(dmcaTickets.id, ticket.id));
@@ -274,46 +401,91 @@ export async function POST(request: Request) {
       });
 
       // DMCA Lifecycle:
-      // - If marked 'completed': Takedown enforced -> move album to Recycle Bin, retain statutory DMCA report.
-      // - If restrict requested without completing: Quarantine in DB as 'restricted' (files kept, hidden from public).
-      if (normalizedStatus === 'completed' && ticket.targetAlbumId) {
+      // - If marked 'completed': Takedown enforced -> capture 90d hashes, purge physical files & remove album, retain statutory DMCA report.
+      // - If restrict requested without completing: Quarantine in DB as 'restricted' & capture 90d hashes.
+      if (normalizedStatus === 'completed' && targetAlbumIds.length > 0) {
         try {
-          await db
-            .update(albums)
-            .set({ deletedAt: now, deletedBy: currentUser.userId, updatedAt: now })
-            .where(eq(albums.id, ticket.targetAlbumId));
+          for (const targetId of targetAlbumIds) {
+            const items = await db.select({ postId: albumItems.postId }).from(albumItems).where(eq(albumItems.albumId, targetId));
+            const postIds = items.map((i) => i.postId);
+
+            if (blockFingerprints !== false) {
+              await captureAlbumFingerprints90d(
+                targetId,
+                postIds,
+                `DMCA Takedown (${ticket.token})`,
+                ticket.id,
+                currentUser.userId
+              );
+            }
+
+            const paths = await collectAlbumFiles(targetId);
+
+            await db
+              .update(albums)
+              .set({ status: 'restricted', deletedAt: now, deletedBy: currentUser.userId, updatedAt: now })
+              .where(eq(albums.id, targetId));
+            if (postIds.length > 0) {
+              await db.update(posts).set({ status: 'restricted', updatedAt: now }).where(inArray(posts.id, postIds));
+            }
+            await removeFiles(paths);
+
+            await db.insert(moderationLogs).values({
+              id: crypto.randomUUID(),
+              entityId: targetId,
+              entityType: 'album',
+              moderatorId: currentUser.userId,
+              action: 'delete',
+              reason: `DMCA Takedown Enforcement (${ticket.token}): Files purged & album taken down. Statutory DMCA report retained.`,
+              createdAt: now,
+            });
+          }
           invalidateCachePrefix('albums:');
           invalidateCachePrefix('reels:');
+          invalidateCachePrefix('uploads-acl:');
+          invalidateCachePrefix('recommended:');
+          invalidateCachePrefix('connected:');
+        } catch (purgeErr) {
+          console.error('Failed to purge album during DMCA completion:', purgeErr);
+        }
+      } else if (restrictAlbum && targetAlbumIds.length > 0) {
+        for (const targetId of targetAlbumIds) {
+          const items = await db.select({ postId: albumItems.postId }).from(albumItems).where(eq(albumItems.albumId, targetId));
+          const postIds = items.map((i) => i.postId);
+
+          if (blockFingerprints !== false) {
+            await captureAlbumFingerprints90d(
+              targetId,
+              postIds,
+              `DMCA Quarantine (${ticket.token})`,
+              ticket.id,
+              currentUser.userId
+            );
+          }
+
+          await db
+            .update(albums)
+            .set({ status: 'restricted', updatedAt: now })
+            .where(eq(albums.id, targetId));
+          if (postIds.length > 0) {
+            await db.update(posts).set({ status: 'restricted', updatedAt: now }).where(inArray(posts.id, postIds));
+          }
 
           await db.insert(moderationLogs).values({
             id: crypto.randomUUID(),
-            entityId: ticket.targetAlbumId,
+            entityId: targetId,
             entityType: 'album',
             moderatorId: currentUser.userId,
-            action: 'delete',
-            reason: `DMCA Takedown Enforcement (${ticket.token}): Album moved to Recycle Bin. Statutory DMCA report retained.`,
+            action: 'restrict',
+            reason: `DMCA Quarantine (${ticket.token}): Album restricted in DB pending review.`,
             createdAt: now,
           });
-        } catch (purgeErr) {
-          console.error('Failed to soft-delete album during DMCA completion:', purgeErr);
         }
-      } else if (restrictAlbum && ticket.targetAlbumId) {
-        await db
-          .update(albums)
-          .set({ status: 'restricted', updatedAt: now })
-          .where(eq(albums.id, ticket.targetAlbumId));
         invalidateCachePrefix('albums:');
         invalidateCachePrefix('reels:');
-
-        await db.insert(moderationLogs).values({
-          id: crypto.randomUUID(),
-          entityId: ticket.targetAlbumId,
-          entityType: 'album',
-          moderatorId: currentUser.userId,
-          action: 'restrict',
-          reason: `DMCA Quarantine (${ticket.token}): Album restricted in DB pending review.`,
-          createdAt: now,
-        });
+        invalidateCachePrefix('uploads-acl:');
+        invalidateCachePrefix('recommended:');
+        invalidateCachePrefix('connected:');
       }
 
       const updatedMessages = await db
@@ -387,21 +559,10 @@ export async function POST(request: Request) {
     const token = `DMCA-${new Date().getFullYear()}-${crypto.randomBytes(16).toString('hex').toUpperCase()}`;
       const slaDueAt = new Date(now.getTime() + 24 * 60 * 60 * 1000); // Internal review target; no automated enforcement.
 
-    // Automatically detect targetAlbumId from targetUrls and verify it exists in DB (avoids FK constraint crash)
-    let targetAlbumId: string | null = null;
+    // Automatically detect targetAlbumId from ALL targetUrls (supports UUID, slug, and slug-shortId)
     const urlString = typeof targetUrls === 'string' ? targetUrls : JSON.stringify(targetUrls);
-    const albumMatch = urlString.match(/\/albums\/([a-zA-Z0-9_-]+)/);
-    if (albumMatch && albumMatch[1]) {
-      const candidate = albumMatch[1];
-      const matchedAlbum = await db
-        .select({ id: albums.id })
-        .from(albums)
-        .where(or(eq(albums.id, candidate), eq(albums.slug, candidate)))
-        .limit(1);
-      if (matchedAlbum.length > 0) {
-        targetAlbumId = matchedAlbum[0].id;
-      }
-    }
+    const resolvedIds = await resolveAlbumIdsFromUrls(urlString);
+    const targetAlbumId: string | null = resolvedIds[0] ?? null;
 
     await db.insert(dmcaTickets).values({
       id: ticketId,

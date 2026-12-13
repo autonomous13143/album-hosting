@@ -310,17 +310,14 @@ export default function AlbumDetailClient({
       fetchRelated();
     });
 
-    // Check for deep-linked moderation / DMCA action
+    // Check for deep-linked moderation / DMCA action (wait for auth check so guests never see staff modal)
+    let pendingActionRestrict = false;
+    let pendingDmcaToken: string | null = null;
     if (typeof window !== 'undefined') {
       const searchParams = new URLSearchParams(window.location.search);
       if (searchParams.get('action') === 'restrict') {
-        const dmcaToken = searchParams.get('dmcaToken');
-        queueMicrotask(() => {
-          setShowRestrictModal(true);
-          if (dmcaToken) {
-            setRestrictDescription(`Statutory DMCA Takedown Notice: ${dmcaToken}`);
-          }
-        });
+        pendingActionRestrict = true;
+        pendingDmcaToken = searchParams.get('dmcaToken');
       }
     }
 
@@ -330,6 +327,12 @@ export default function AlbumDetailClient({
         if (data.user) {
           setCurrentUser(data.user);
           setCommentAuthor(data.user.username);
+          if (pendingActionRestrict && (data.user.role === 'moderator' || data.user.role === 'admin')) {
+            setShowRestrictModal(true);
+            if (pendingDmcaToken) {
+              setRestrictDescription(`Statutory DMCA Takedown Notice: ${pendingDmcaToken}`);
+            }
+          }
         }
       })
       .catch(() => {});
@@ -1077,7 +1080,7 @@ export default function AlbumDetailClient({
 
             {!downloadsDisabled && (
               <a
-                href={`/api/albums/${id}/download`}
+                href={`/api/albums/${id}/download${pinInput ? `?pin=${encodeURIComponent(pinInput)}` : ''}`}
                 download
                 className="px-3 py-1.5 rounded-full bg-white/[0.05] hover:bg-[#ec4899] text-zinc-200 hover:text-white border border-white/10 text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
                 title="Download entire album as ZIP"
@@ -1239,7 +1242,7 @@ export default function AlbumDetailClient({
                   )}
 
                   {/* Top-Right Translucent Download Button Only */}
-                  {!downloadsDisabled && !(selectionMode && isModViewer) && (!media.sourceType || media.sourceType === 'upload') && (
+                  {!downloadsDisabled && !(selectionMode && isModViewer) && media.sourceType !== 'embed' && (
                     <div className="absolute top-2 right-2 z-20">
                       <a
                         href={`/api/albums/${id}/download?mediaId=${media.id}${pinInput ? `&pin=${encodeURIComponent(pinInput)}` : ''}`}
@@ -1384,7 +1387,7 @@ export default function AlbumDetailClient({
                           <span>Open player</span>
                         </a>
                       )}
-                      {!downloadsDisabled && !(selectionMode && isModViewer) && (!media.sourceType || media.sourceType === 'upload') && (
+                      {!downloadsDisabled && !(selectionMode && isModViewer) && media.sourceType !== 'embed' && (
                         <a
                           href={`/api/albums/${id}/download?mediaId=${media.id}${pinInput ? `&pin=${encodeURIComponent(pinInput)}` : ''}`}
                           download
@@ -1809,7 +1812,7 @@ export default function AlbumDetailClient({
         )}
 
         {/* Restrict Reasons & Description Modal */}
-        {showRestrictModal && (
+        {showRestrictModal && isModViewer && (
           <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
             <div className="max-w-md w-full rounded-xl bg-zinc-950 border border-zinc-800 p-6 space-y-4 shadow-2xl">
               <div className="flex items-center justify-between border-b border-zinc-800 pb-3">

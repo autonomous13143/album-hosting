@@ -50,6 +50,15 @@ const DISALLOWED_SCRAPER_BOTS = [
   'libwww-perl',
   'mechanize',
   'colly',
+  'gallery-dl',
+  'yt-dlp',
+  'httrack',
+  'puppeteer',
+  'playwright',
+  'selenium',
+  'jdownloader',
+  'aria2',
+  'idm/',
 ];
 
 const SEARCH_ENGINE_BOTS = [
@@ -85,6 +94,18 @@ const SEARCH_REFERER_HOSTS = [
 export function isAllowedMediaReferer(request: Request, fileName: string, configuredSiteOrigin?: string | null): boolean {
   if (fileName.includes('_thumb.')) return true;
 
+  // Block casual browser-extension rippers sending extension origins/referers
+  const originHeader = (request.headers.get('origin') || '').toLowerCase();
+  const rawRefHeader = (request.headers.get('referer') || '').toLowerCase();
+  if (
+    originHeader.startsWith('chrome-extension://') ||
+    originHeader.startsWith('moz-extension://') ||
+    rawRefHeader.startsWith('chrome-extension://') ||
+    rawRefHeader.startsWith('moz-extension://')
+  ) {
+    return false;
+  }
+
   const secFetchSite = (request.headers.get('sec-fetch-site') || '').toLowerCase();
   if (secFetchSite === 'same-origin' || secFetchSite === 'none') return true;
 
@@ -106,7 +127,7 @@ export function isAllowedMediaReferer(request: Request, fileName: string, config
       if (refHost === configuredHost) return true;
     }
 
-    if (refHost.startsWith('google.') || refHost.includes('.google.') || refHost.startsWith('yandex.') || refHost.includes('.yandex.')) {
+    if (/(^|\.)google\.[a-z.]{2,6}$/.test(refHost) || /(^|\.)yandex\.[a-z.]{2,6}$/.test(refHost)) {
       return true;
     }
     if (SEARCH_REFERER_HOSTS.some((domain) => refHost === domain || refHost.endsWith(`.${domain}`))) {

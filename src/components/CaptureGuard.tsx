@@ -63,7 +63,15 @@ export default function CaptureGuard() {
       }
     };
 
-    const onBlur = () => setShielded(true);
+    const onBlur = () => {
+      // Clicking into an embedded video <iframe> blurs the parent window; do not blank the screen.
+      setTimeout(() => {
+        if (document.activeElement?.tagName === 'IFRAME') return;
+        if (!document.hasFocus() || document.hidden) {
+          setShielded(true);
+        }
+      }, 60);
+    };
     const onFocus = () => setShielded(false);
     const onVisibility = () => {
       setShielded(document.hidden || !document.hasFocus());

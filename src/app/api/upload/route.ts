@@ -1,14 +1,24 @@
 import { NextResponse } from 'next/server';
-import { deleteUploadedFile, saveUploadedStream } from '@/lib/storage';
+import { deleteUploadedFile, saveUploadedStream, UPLOAD_DIR } from '@/lib/storage';
 import { db, ensureDbInitialized } from '@/db';
 import { mediaAssets } from '@/db/schema';
 import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { cookies } from 'next/headers';
-import { getCurrentUser, canModerate } from '@/lib/auth';
+import { getCurrentUser, canModerate, getClientIp } from '@/lib/auth';
 import { getSiteSettings } from '@/lib/site-settings';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { MAX_ANONYMOUS_ALBUM_SIZE } from '@/lib/storage';
+import {
+  buildBlockedWarningMessage,
+  checkPerceptualHashBlocked,
+  checkSha256Blocked,
+  computeImageDHash,
+  computeVideoKeyframeHashes,
+  recordUploadStrike,
+} from '@/lib/fingerprint';
 
 const UPLOAD_SESSION_COOKIE = 'media_upload_session';
 
@@ -50,6 +60,9 @@ export async function POST(request: Request) {
     const rawIndex = searchParams.get('index');
     const index = rawIndex !== null ? parseInt(rawIndex, 10) : undefined;
     const declaredMime = request.headers.get('content-type')?.split(';')[0].trim() || '';
+    if (isAvatarUpload && !declaredMime.startsWith('image/')) {
+      return NextResponse.json({ error: 'Avatar uploads must be an image.' }, { status: 400 });
+    }
     const encodedName = request.headers.get('x-upload-name') || '';
     let originalName = 'upload';
     try { originalName = decodeURIComponent(encodedName) || originalName; } catch { /* keep fallback */ }
@@ -71,6 +84,59 @@ export async function POST(request: Request) {
     // Save with automatic sequential renaming if albumTitle is passed
     const saved = await saveUploadedStream(request.body, originalName, declaredMime, contentLength, albumTitle, index);
     const sessionHash = uploadSession ? crypto.createHash('sha256').update(uploadSession).digest('hex') : null;
+
+    // Layer 1 & Layer 2 Takedown Content Fingerprint Check
+    const shaHit = await checkSha256Blocked(saved.fileHash);
+    if (shaHit.matched) {
+      await deleteUploadedFile(saved.filePath);
+      if (saved.posterPath) await deleteUploadedFile(saved.posterPath);
+      await recordUploadStrike({
+        userId: user?.userId ?? null,
+        ipAddress: getClientIp(request),
+        fingerprintId: shaHit.fingerprintId,
+        category: shaHit.category || 'other',
+        actionTaken: 'upload_sha256_blocked',
+      });
+      return NextResponse.json(
+        {
+          blocked: true,
+          category: shaHit.category,
+          error: buildBlockedWarningMessage(shaHit.category),
+        },
+        { status: 451 }
+      );
+    }
+
+    const diskPath = path.join(UPLOAD_DIR, path.basename(saved.filePath));
+    let candidatePHash: string | null = null;
+    if (saved.mediaType === 'image' && fs.existsSync(diskPath)) {
+      const buf = await fs.promises.readFile(diskPath).catch(() => null);
+      if (buf) candidatePHash = await computeImageDHash(buf);
+    } else if (saved.mediaType === 'video' && fs.existsSync(diskPath)) {
+      candidatePHash = await computeVideoKeyframeHashes(diskPath);
+    }
+    if (candidatePHash) {
+      const pHit = await checkPerceptualHashBlocked(candidatePHash, saved.mediaType);
+      if (pHit.matched && pHit.confidence === 'high') {
+        await deleteUploadedFile(saved.filePath);
+        if (saved.posterPath) await deleteUploadedFile(saved.posterPath);
+        await recordUploadStrike({
+          userId: user?.userId ?? null,
+          ipAddress: getClientIp(request),
+          fingerprintId: pHit.fingerprintId,
+          category: pHit.category || 'other',
+          actionTaken: 'upload_perceptual_blocked',
+        });
+        return NextResponse.json(
+          {
+            blocked: true,
+            category: pHit.category,
+            error: buildBlockedWarningMessage(pHit.category),
+          },
+          { status: 451 }
+        );
+      }
+    }
 
     // Deduplicate identical files within the current unattached upload batch
     const duplicateExisting = (

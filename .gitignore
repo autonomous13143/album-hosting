@@ -49,3 +49,7 @@ Screenshot*.png
 AGENTS.md
 CLAUDE.md
 .planning/
+
+.audit-profile*
+/dmca-hashes/
+

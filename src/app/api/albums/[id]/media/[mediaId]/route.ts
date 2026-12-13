@@ -4,6 +4,7 @@ import { albums, mediaAssets, albumItems, posts } from '@/db/schema';
 import { eq, and } from 'drizzle-orm';
 import { getCurrentUser, canManageContent, isAdmin } from '@/lib/auth';
 import { deleteUploadedFile } from '@/lib/storage';
+import { invalidateCachePrefix } from '@/lib/cache';
 
 interface RouteParams {
   params: Promise<{ id: string; mediaId: string }>;
@@ -27,6 +28,9 @@ export async function DELETE(request: Request, { params }: RouteParams) {
     const album = albumList[0];
     if (!canManageContent(user, album.userId) && !isAdmin(user)) {
       return NextResponse.json({ error: 'Not authorized to modify this album.' }, { status: 403 });
+    }
+    if (album.status === 'restricted' && !isAdmin(user)) {
+      return NextResponse.json({ error: 'Cannot delete media from a quarantined/restricted album.' }, { status: 403 });
     }
 
     // Locate target media asset
@@ -82,6 +86,12 @@ export async function DELETE(request: Request, { params }: RouteParams) {
         updatedAt: new Date(),
       })
       .where(eq(albums.id, albumId));
+
+    invalidateCachePrefix('albums:');
+    invalidateCachePrefix('reels:');
+    invalidateCachePrefix('uploads-acl:');
+    invalidateCachePrefix('recommended:');
+    invalidateCachePrefix('connected:');
 
     return NextResponse.json({
       success: true,

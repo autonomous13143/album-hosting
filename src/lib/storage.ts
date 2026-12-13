@@ -35,7 +35,7 @@ export const MAX_ANONYMOUS_ALBUM_SIZE = 500 * 1024 * 1024; // 500 MB max for ano
  */
 export function generateClaimToken(): string {
   const year = new Date().getFullYear();
-  const code = crypto.randomBytes(3).toString('hex').toUpperCase();
+  const code = crypto.randomBytes(16).toString('hex').toUpperCase();
   return `CLAIM-${year}-${code}`;
 }
 
@@ -153,6 +153,10 @@ export function stripJpegExif(buffer: Buffer): Buffer {
     }
 
     const length = buffer.readUInt16BE(offset);
+    if (length < 2) {
+      // Malformed/crafted length: stop processing rather than appending unstripped tail
+      break;
+    }
     const segmentEnd = offset + length;
     if (segmentEnd > buffer.length) {
       chunks.push(buffer.subarray(offset - 2));

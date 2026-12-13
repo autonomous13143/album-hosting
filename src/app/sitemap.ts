@@ -13,6 +13,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const staticRoutes: MetadataRoute.Sitemap = [
     { url: `${origin}/`, changeFrequency: 'hourly', priority: 1.0 },
     { url: `${origin}/albums`, changeFrequency: 'hourly', priority: 0.9 },
+    { url: `${origin}/albums?type=pics_only`, changeFrequency: 'hourly', priority: 0.85 },
+    { url: `${origin}/albums?type=vids_only`, changeFrequency: 'hourly', priority: 0.85 },
     { url: `${origin}/albums/most-viewed`, changeFrequency: 'daily', priority: 0.7 },
     { url: `${origin}/albums/most-liked`, changeFrequency: 'daily', priority: 0.7 },
     { url: `${origin}/albums/best-month`, changeFrequency: 'daily', priority: 0.7 },

@@ -39,11 +39,20 @@ export async function POST(request: Request) {
 
     const user = foundUsers[0];
 
-    // Ban verification
+    if (user.role === 'anonymous') {
+      return NextResponse.json({ error: 'Invalid credentials.' }, { status: 401 });
+    }
+
+    // Verify password BEFORE revealing ban/suspended status to prevent pre-auth enumeration
+    const isValid = await verifyPassword(password, user.passwordHash);
+    if (!isValid) {
+      return NextResponse.json({ error: 'Invalid credentials.' }, { status: 401 });
+    }
+
+    // Ban & status verification
     if (user.status === 'banned') {
       const now = new Date();
       if (user.banExpiresAt && user.banExpiresAt <= now) {
-        // Temporary ban expired, auto unban
         await db.update(users).set({ status: 'active', bannedAt: null, banExpiresAt: null, banReason: null }).where(eq(users.id, user.id));
       } else {
         const expiresMsg = user.banExpiresAt ? ` until ${new Date(user.banExpiresAt).toLocaleDateString()}` : ' permanently';
@@ -54,11 +63,6 @@ export async function POST(request: Request) {
       }
     } else if (user.status !== 'active') {
       return NextResponse.json({ error: `Account is ${user.status}. Access denied.` }, { status: 403 });
-    }
-
-    const isValid = await verifyPassword(password, user.passwordHash);
-    if (!isValid) {
-      return NextResponse.json({ error: 'Invalid credentials.' }, { status: 401 });
     }
 
     // Capture client IP for admin internal security (NEVER shown publicly) and record lastActiveAt

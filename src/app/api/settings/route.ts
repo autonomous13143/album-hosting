@@ -7,7 +7,11 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   try {
     const settings = await getSiteSettings();
-    return NextResponse.json(settings);
+    return NextResponse.json(settings, {
+      headers: {
+        'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=60',
+      },
+    });
   } catch (error) {
     console.error('Settings GET error:', error);
     return NextResponse.json({

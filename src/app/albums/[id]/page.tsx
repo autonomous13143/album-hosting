@@ -1,9 +1,12 @@
+import { cache } from 'react';
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { permanentRedirect } from 'next/navigation';
 import AlbumDetailClient from '@/components/AlbumDetailClient';
 import { getPublicAlbumForSeo } from '@/lib/album-server';
 import { buildAlbumJsonLd, buildAlbumPath, escapeJsonLd, getRequestOrigin, toAbsoluteUrl } from '@/lib/seo';
+
+const getCachedPublicAlbumForSeo = cache((id: string) => getPublicAlbumForSeo(id));
 
 export const dynamic = 'force-dynamic';
 
@@ -14,7 +17,7 @@ interface AlbumPageProps {
 
 export async function generateMetadata({ params }: AlbumPageProps): Promise<Metadata> {
   const { id } = await params;
-  const resolution = await getPublicAlbumForSeo(id);
+  const resolution = await getCachedPublicAlbumForSeo(id);
 
   if (resolution.kind !== 'found') {
     if (resolution.kind === 'redirect') {
@@ -98,7 +101,7 @@ export async function generateMetadata({ params }: AlbumPageProps): Promise<Meta
 export default async function AlbumDetailPage({ params, searchParams }: AlbumPageProps) {
   const { id } = await params;
   const query = await searchParams;
-  const resolution = await getPublicAlbumForSeo(id);
+  const resolution = await getCachedPublicAlbumForSeo(id);
 
   if (resolution.kind === 'redirect' && !query.action) {
     permanentRedirect(`/albums/${resolution.canonicalSegment}`);

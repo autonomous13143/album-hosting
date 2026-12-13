@@ -36,6 +36,7 @@ export function hashOtpCode(email: string, code: string): string {
 }
 
 export function shouldUseSecureCookie(request: Request): boolean {
+  if (process.env.NODE_ENV === 'production') return true;
   const forwardedProto = (request.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
   if (forwardedProto === 'https') return true;
   if (forwardedProto === 'http') return false;
@@ -131,6 +132,8 @@ export async function getCurrentUser(): Promise<SessionPayload | null> {
       } else {
         return null; // Active ban, deny session
       }
+    } else if (u.status !== 'active') {
+      return null; // Suspended or non-active user, deny session
     }
 
     const resolved: SessionPayload = {

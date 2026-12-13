@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
-import { db, client, ensureDbInitialized } from '@/db';
+import { db, client, isPostgresDb, pgPool, ensureDbInitialized } from '@/db';
 import { users, albums, mediaAssets, dmcaTickets, reports, moderationLogs } from '@/db/schema';
 import { count, eq, and, lt } from 'drizzle-orm';
 import { getCurrentUser, isAdmin } from '@/lib/auth';
 import { UPLOAD_DIR } from '@/lib/storage';
+import { isRedisEnabled } from '@/lib/redis';
+import { isR2Enabled } from '@/lib/r2';
 import fs from 'fs';
 import path from 'path';
 
@@ -24,15 +26,41 @@ export async function GET() {
     const [reportCount] = await db.select({ val: count() }).from(reports);
     const [logCount] = await db.select({ val: count() }).from(moderationLogs);
 
-    // Pragma check
-    let pragmaJournal = 'wal';
-    try {
-      const res = await client.execute('PRAGMA journal_mode;');
-      if (res.rows && res.rows[0]) {
-        pragmaJournal = String(res.rows[0][0] || 'wal');
+    // Database Engine & Mode check
+    let pragmaJournal = 'MVCC / Pooled';
+    let dbEngine = 'PostgreSQL (Pooled)';
+    let databaseBytes = 0;
+
+    if (isPostgresDb && pgPool) {
+      try {
+        const res = await pgPool.query('SELECT pg_database_size(current_database())::bigint AS bytes');
+        databaseBytes = Number(res.rows?.[0]?.bytes || 0);
+      } catch {
+        // ignore size query error
       }
-    } catch {
-      // fallback
+    } else {
+      dbEngine = 'SQLite (Local Dev)';
+      pragmaJournal = 'wal';
+      try {
+        const res = await client.execute('PRAGMA journal_mode;');
+        if (res.rows && res.rows[0]) {
+          pragmaJournal = String(res.rows[0][0] || 'wal');
+        }
+      } catch {
+        // fallback
+      }
+      try {
+        const dbPath = path.join(process.cwd(), 'local.db');
+        if (fs.existsSync(dbPath)) {
+          databaseBytes += (await fs.promises.stat(dbPath)).size;
+        }
+        const walPath = path.join(process.cwd(), 'local.db-wal');
+        if (fs.existsSync(walPath)) {
+          databaseBytes += (await fs.promises.stat(walPath)).size;
+        }
+      } catch {
+        // ignore
+      }
     }
 
     // Storage calculations (batched parallel stat to avoid slow sequential I/O)
@@ -59,20 +87,6 @@ export async function GET() {
       console.error('Storage scan error:', e);
     }
 
-    let databaseBytes = 0;
-    try {
-      const dbPath = path.join(process.cwd(), 'local.db');
-      if (fs.existsSync(dbPath)) {
-        databaseBytes += (await fs.promises.stat(dbPath)).size;
-      }
-      const walPath = path.join(process.cwd(), 'local.db-wal');
-      if (fs.existsSync(walPath)) {
-        databaseBytes += (await fs.promises.stat(walPath)).size;
-      }
-    } catch {
-      // ignore
-    }
-
     const formatBytes = (bytes: number): string => {
       if (bytes < 1024) return `${bytes} B`;
       if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -93,7 +107,7 @@ export async function GET() {
           formattedTotalStorage: formatBytes(totalUploadBytes + databaseBytes),
         },
         database: {
-          engine: 'libSQL / SQLite',
+          engine: dbEngine,
           journalMode: pragmaJournal,
           totalUsers: Number(userCount?.val || 0),
           totalAlbums: Number(albumCount?.val || 0),
@@ -108,6 +122,8 @@ export async function GET() {
           uptimeSeconds: Math.floor(process.uptime()),
           memoryUsageMB: (process.memoryUsage().heapUsed / 1024 / 1024).toFixed(1),
           env: process.env.NODE_ENV || 'development',
+          cacheEngine: isRedisEnabled() ? 'Redis' : 'In-Memory',
+          storageEngine: isR2Enabled() ? 'Cloudflare R2 CDN' : 'Local Disk',
         },
       },
     });

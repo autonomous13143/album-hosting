@@ -1,4 +1,6 @@
-import { client, ensureDbInitialized } from '@/db';
+import { db, ensureDbInitialized } from '@/db';
+import { siteSettings } from '@/db/schema';
+import { getCached, invalidateCachePrefix, setCached } from '@/lib/cache';
 
 export interface SiteSettings {
   disableDownloads: boolean;
@@ -7,66 +9,53 @@ export interface SiteSettings {
   showAds: boolean;
 }
 
-let tableReady = false;
-
-async function ensureSettingsTable() {
-  if (tableReady) return;
-  await ensureDbInitialized();
-  await client.execute(`
-    CREATE TABLE IF NOT EXISTS site_settings (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL,
-      updated_at INTEGER NOT NULL
-    )
-  `);
-  tableReady = true;
-}
+const SETTINGS_CACHE_KEY = 'site:settings:v1';
+const SETTINGS_TTL_MS = 60_000;
 
 export async function getSiteSettings(): Promise<SiteSettings> {
-  await ensureSettingsTable();
-  const res = await client.execute('SELECT key, value FROM site_settings');
+  const cached = getCached<SiteSettings>(SETTINGS_CACHE_KEY);
+  if (cached) return cached;
+
+  await ensureDbInitialized();
+  const rows = await db.select().from(siteSettings);
   const map = new Map<string, string>();
-  for (const row of res.rows) {
-    map.set(String(row.key), String(row.value));
+  for (const row of rows) {
+    map.set(row.key, row.value);
   }
-  return {
+  const result: SiteSettings = {
     disableDownloads: map.get('disable_downloads') === 'true',
     blockCapture: map.get('block_capture') === 'true',
     blockPublicUploads: map.get('block_public_uploads') === 'true',
     showAds: map.get('show_ads') === 'true',
   };
+  setCached(SETTINGS_CACHE_KEY, result, SETTINGS_TTL_MS);
+  return result;
 }
 
 export async function updateSiteSettings(partial: Partial<SiteSettings>): Promise<SiteSettings> {
-  await ensureSettingsTable();
-  const now = Date.now();
-  if (typeof partial.disableDownloads === 'boolean') {
-    await client.execute({
-      sql: `INSERT INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      args: ['disable_downloads', partial.disableDownloads ? 'true' : 'false', now],
-    });
+  await ensureDbInitialized();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const entries: Array<[string, boolean | undefined]> = [
+    ['disable_downloads', partial.disableDownloads],
+    ['block_capture', partial.blockCapture],
+    ['block_public_uploads', partial.blockPublicUploads],
+    ['show_ads', partial.showAds],
+  ];
+
+  for (const [key, val] of entries) {
+    if (typeof val === 'boolean') {
+      const valueStr = val ? 'true' : 'false';
+      await db
+        .insert(siteSettings)
+        .values({ key, value: valueStr, updatedAt: nowSec })
+        .onConflictDoUpdate({
+          target: siteSettings.key,
+          set: { value: valueStr, updatedAt: nowSec },
+        });
+    }
   }
-  if (typeof partial.blockCapture === 'boolean') {
-    await client.execute({
-      sql: `INSERT INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      args: ['block_capture', partial.blockCapture ? 'true' : 'false', now],
-    });
-  }
-  if (typeof partial.blockPublicUploads === 'boolean') {
-    await client.execute({
-      sql: `INSERT INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      args: ['block_public_uploads', partial.blockPublicUploads ? 'true' : 'false', now],
-    });
-  }
-  if (typeof partial.showAds === 'boolean') {
-    await client.execute({
-      sql: `INSERT INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      args: ['show_ads', partial.showAds ? 'true' : 'false', now],
-    });
-  }
+
+  invalidateCachePrefix('site:settings');
   return getSiteSettings();
 }

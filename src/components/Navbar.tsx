@@ -39,6 +39,7 @@ export default function Navbar() {
   const [siteActive, setSiteActive] = useState(1);
   const [showBottomBar, setShowBottomBar] = useState(true);
   const [theme, setTheme] = useState<'dark' | 'light' | 'midnight'>('dark');
+  const [betaGlass, setBetaGlass] = useState(true);
   const [mounted, setMounted] = useState(false);
   const [currentQueryType, setCurrentQueryType] = useState<string | null>(null);
 
@@ -63,9 +64,28 @@ export default function Navbar() {
         if (cl.contains('light')) setTheme('light');
         else if (cl.contains('midnight')) setTheme('midnight');
         else setTheme('dark');
+
+        const savedBeta = typeof localStorage !== 'undefined' ? localStorage.getItem('beta-glass') : null;
+        const enabled = savedBeta !== 'off';
+        setBetaGlass(enabled);
+        if (enabled) cl.add('beta-glass');
+        else cl.remove('beta-glass');
       }
     });
   }, []);
+
+  const toggleBetaGlass = () => {
+    if (typeof document === 'undefined') return;
+    const next = !betaGlass;
+    setBetaGlass(next);
+    if (next) {
+      document.documentElement.classList.add('beta-glass');
+      localStorage.setItem('beta-glass', 'on');
+    } else {
+      document.documentElement.classList.remove('beta-glass');
+      localStorage.setItem('beta-glass', 'off');
+    }
+  };
 
   const toggleTheme = () => {
     if (typeof document === 'undefined') return;
@@ -199,15 +219,30 @@ export default function Navbar() {
             </div>
           </Link>
 
-          {/* Desktop Navigation: Translucent Glass Pill Bar */}
+          {/* Desktop Navigation: Translucent Glass Pill Bar with Sliding Active Indicator */}
           <div className="hidden md:flex items-center gap-2 min-w-0 shrink">
-            <nav className="flex items-center gap-1 rounded-full bg-white/[0.04] backdrop-blur-xl border border-white/10 px-1.5 py-1 shadow-inner">
+            <nav className="relative flex items-center gap-1 rounded-full bg-white/[0.06] backdrop-blur-2xl border border-white/15 px-1.5 py-1 shadow-[0_8px_32px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.12)]">
+              {(pathname === '/upload' || pathname === '/albums' || pathname === '/' || pathname === '/reels') && (
+                <span
+                  aria-hidden="true"
+                  className="taskbar-slide-pill pointer-events-none absolute top-1 bottom-1 left-1.5 rounded-full bg-gradient-to-r from-pink-500/25 via-violet-500/20 to-pink-500/25 border border-white/20 shadow-[0_0_18px_rgba(236,72,153,0.28)]"
+                  style={{
+                    width: '84px',
+                    transform:
+                      pathname === '/upload'
+                        ? 'translateX(0px)'
+                        : pathname === '/reels'
+                        ? 'translateX(264px)'
+                        : 'translateX(88px)',
+                  }}
+                />
+              )}
               {/* 1. Upload */}
               <Link
                 href="/upload"
-                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all duration-300 cursor-pointer ${
+                className={`relative z-10 glass-hover w-[84px] justify-center flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer ${
                   pathname === '/upload'
-                    ? 'bg-white/15 text-white border border-white/20 shadow-sm'
+                    ? 'text-white'
                     : 'text-zinc-300 hover:text-white hover:bg-white/10'
                 }`}
                 title="Upload Media"
@@ -219,9 +254,9 @@ export default function Navbar() {
               {/* 2. Albums */}
               <Link
                 href="/albums"
-                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all duration-300 cursor-pointer ${
+                className={`relative z-10 glass-hover w-[84px] justify-center flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer ${
                   (pathname === '/albums' || pathname === '/') && (!mounted || !currentQueryType)
-                    ? 'bg-white/15 text-white border border-white/20 shadow-sm'
+                    ? 'text-white'
                     : 'text-zinc-300 hover:text-white hover:bg-white/10'
                 }`}
                 title="All Albums"
@@ -234,7 +269,7 @@ export default function Navbar() {
               <button
                 type="button"
                 onClick={handleOpenRandom}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/10 transition-all duration-300 cursor-pointer"
+                className="relative z-10 glass-hover w-[84px] justify-center flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/10 cursor-pointer"
                 title="Open Random Album"
               >
                 <Shuffle className="w-3.5 h-3.5 text-zinc-400" />
@@ -244,9 +279,9 @@ export default function Navbar() {
               {/* 4. Reels */}
               <Link
                 href="/reels"
-                className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all duration-300 cursor-pointer ${
+                className={`relative z-10 glass-hover w-[84px] justify-center flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer ${
                   pathname === '/reels'
-                    ? 'bg-white/15 text-white border border-white/20 shadow-sm'
+                    ? 'text-white'
                     : 'text-zinc-300 hover:text-white hover:bg-white/10'
                 }`}
                 title="Reels Video Feed"
@@ -414,8 +449,22 @@ export default function Navbar() {
 
             <button
               type="button"
+              onClick={toggleBetaGlass}
+              className={`glass-hover inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full text-[9px] sm:text-[10px] font-black tracking-wider border cursor-pointer ${
+                betaGlass
+                  ? 'bg-pink-500/15 border-pink-400/40 text-pink-300 shadow-[0_0_12px_rgba(236,72,153,0.2)]'
+                  : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+              }`}
+              title="Toggle Glassmorphism Beta UI"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>UI BETA</span>
+            </button>
+
+            <button
+              type="button"
               onClick={toggleTheme}
-              className="w-8 h-8 rounded-full bg-[#121216] border border-zinc-800 flex items-center justify-center text-white cursor-pointer"
+              className="glass-hover w-8 h-8 rounded-full bg-[#121216] border border-zinc-800 flex items-center justify-center text-white cursor-pointer"
               title={`Theme: ${theme} (click to switch)`}
             >
               {theme === 'dark' ? (
@@ -488,15 +537,36 @@ export default function Navbar() {
       >
         <nav
           aria-label="Mobile Navigation"
-          className="bg-[#101015]/80 backdrop-blur-2xl border border-white/15 rounded-2xl px-1.5 py-1 grid grid-cols-5 items-center gap-1 shadow-2xl shadow-black/60 ring-1 ring-white/10"
+          className="relative bg-[#101015]/75 backdrop-blur-2xl border border-white/15 rounded-2xl px-1.5 py-1 grid grid-cols-5 items-center gap-1 shadow-[0_16px_40px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.14)] ring-1 ring-white/10 animate-frost-drop"
         >
+          {(() => {
+            const mobileActiveIdx = mobileSearchOpen
+              ? 4
+              : pathname === '/upload'
+              ? 2
+              : pathname === '/reels'
+              ? 3
+              : pathname === '/albums' || pathname === '/'
+              ? 0
+              : -1;
+            return mobileActiveIdx >= 0 ? (
+              <span
+                aria-hidden="true"
+                className="taskbar-slide-pill pointer-events-none absolute top-1 bottom-1 left-1.5 rounded-xl bg-gradient-to-r from-pink-500/25 via-violet-500/20 to-pink-500/25 border border-white/25 shadow-[0_0_16px_rgba(236,72,153,0.3)]"
+                style={{
+                  width: 'calc((100% - 12px) / 5)',
+                  transform: `translateX(${mobileActiveIdx * 100}%)`,
+                }}
+              />
+            ) : null;
+          })()}
           {/* 1. Albums */}
           <Link
             href="/albums"
-            className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-all duration-200 active:scale-95 font-bold ${
-              (pathname === '/albums' || pathname === '/') && (!mounted || !currentQueryType)
-                ? 'text-pink-400 bg-pink-500/15 border border-pink-500/30 shadow-sm'
-                : 'text-zinc-300 hover:text-pink-300 hover:bg-pink-500/15'
+            className={`relative z-10 glass-hover flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl font-bold ${
+              (pathname === '/albums' || pathname === '/') && (!mounted || !currentQueryType) && !mobileSearchOpen
+                ? 'text-pink-300'
+                : 'text-zinc-300 hover:text-pink-300 hover:bg-white/10'
             }`}
           >
             <FolderArchive className="w-[15px] h-[15px]" />
@@ -507,7 +577,7 @@ export default function Navbar() {
           <button
             type="button"
             onClick={handleOpenRandom}
-            className="flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-all duration-200 active:scale-95 text-zinc-300 hover:text-pink-300 hover:bg-pink-500/15 font-bold cursor-pointer"
+            className="relative z-10 glass-hover flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl text-zinc-300 hover:text-pink-300 hover:bg-white/10 font-bold cursor-pointer"
           >
             <Shuffle className="w-[15px] h-[15px]" />
             <span className="text-[10px] leading-none font-bold">Random</span>
@@ -516,7 +586,7 @@ export default function Navbar() {
           {/* 3. Centered Upload */}
           <Link
             href="/upload"
-            className={`flex flex-col items-center justify-center gap-0.5 py-1.5 mx-0.5 rounded-xl font-extrabold border transition-all duration-200 active:scale-95 shadow-md ${
+            className={`relative z-10 glass-hover flex flex-col items-center justify-center gap-0.5 py-1.5 mx-0.5 rounded-xl font-extrabold border shadow-md ${
               pathname === '/upload'
                 ? 'bg-pink-500 text-white border-pink-300/60 shadow-pink-950/60 scale-[1.03]'
                 : 'bg-[#ec4899]/90 hover:bg-pink-400 text-white border-pink-400/40 shadow-pink-950/50'
@@ -529,10 +599,10 @@ export default function Navbar() {
           {/* 4. Reels */}
           <Link
             href="/reels"
-            className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-all duration-200 active:scale-95 font-bold ${
-              pathname === '/reels'
-                ? 'text-pink-400 bg-pink-500/15 border border-pink-500/30 shadow-sm'
-                : 'text-zinc-300 hover:text-pink-300 hover:bg-pink-500/15'
+            className={`relative z-10 glass-hover flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl font-bold ${
+              pathname === '/reels' && !mobileSearchOpen
+                ? 'text-pink-300'
+                : 'text-zinc-300 hover:text-pink-300 hover:bg-white/10'
             }`}
           >
             <Film className="w-[15px] h-[15px]" />
@@ -551,10 +621,10 @@ export default function Navbar() {
                 return next;
               });
             }}
-            className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-all duration-200 active:scale-95 font-bold cursor-pointer ${
+            className={`relative z-10 glass-hover flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl font-bold cursor-pointer ${
               mobileSearchOpen
-                ? 'text-pink-400 bg-pink-500/15 border border-pink-500/30 shadow-sm'
-                : 'text-zinc-300 hover:text-pink-300 hover:bg-pink-500/15'
+                ? 'text-pink-300'
+                : 'text-zinc-300 hover:text-pink-300 hover:bg-white/10'
             }`}
           >
             {mobileSearchOpen ? <X className="w-[15px] h-[15px]" /> : <Search className="w-[15px] h-[15px]" />}

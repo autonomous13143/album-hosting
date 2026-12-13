@@ -1,111 +1,85 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import crypto from 'crypto';
-import dns from 'dns';
-import net from 'net';
+import { and, eq, isNull } from 'drizzle-orm';
 import { db, ensureDbInitialized } from '@/db';
 import { mediaAssets } from '@/db/schema';
-import { canModerate, getCurrentUser } from '@/lib/auth';
+import { canModerate, getClientIp, getCurrentUser } from '@/lib/auth';
+import {
+  buildBlockedWarningMessage,
+  checkExternalUrlBlocked,
+  recordUploadStrike,
+} from '@/lib/fingerprint';
 import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
 import { getSiteSettings } from '@/lib/site-settings';
 import { isAllowedImageHost, parseExternalMediaInput } from '@/lib/external-media';
 import { saveThumbnailFromBuffer } from '@/lib/storage';
+import { assertSafePublicUrl } from '@/lib/ssrf';
 
 const UPLOAD_SESSION_COOKIE = 'media_upload_session';
 
-function isPrivateIpAddress(ip: string): boolean {
-  if (net.isIPv4(ip)) {
-    const parts = ip.split('.').map(Number);
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
-  if (net.isIPv6(ip)) {
-    const normalized = ip.toLowerCase();
-    return (
-      normalized === '::1' ||
-      normalized === '::' ||
-      normalized.startsWith('fc') ||
-      normalized.startsWith('fd') ||
-      normalized.startsWith('fe80')
-    );
-  }
-  return true;
-}
-
-async function assertSafePublicUrl(urlStr: string): Promise<URL> {
-  const parsed = new URL(urlStr);
-  if (parsed.protocol !== 'https:') throw new Error('HTTPS required');
-  const records = await dns.promises.lookup(parsed.hostname, { all: true });
-  if (!records || records.length === 0) throw new Error('DNS resolution failed');
-  for (const r of records) {
-    if (isPrivateIpAddress(r.address)) {
-      throw new Error('Blocked private network target');
-    }
-  }
-  return parsed;
-}
-
 async function safeFetchBytes(urlStr: string, maxBytes: number, hops = 0): Promise<{ buffer: Buffer; contentType: string; finalUrl: string } | null> {
   if (hops > 2) return null;
-  const safeUrl = await assertSafePublicUrl(urlStr);
+  const { url: safeUrl, dispatcher } = await assertSafePublicUrl(urlStr);
   let res: Response | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      res = await fetch(safeUrl.toString(), {
-        method: 'GET',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(20_000),
-        headers: {
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-          Accept: 'image/avif,image/webp,image/apng,image/*,application/json,text/html;q=0.9,*/*;q=0.8',
-        },
-      });
-      break;
-    } catch {
-      if (attempt === 1) return null;
-    }
-  }
-  if (!res) return null;
-
-  if (res.status >= 300 && res.status < 400) {
-    const loc = res.headers.get('location');
-    if (!loc) return null;
-    const nextUrl = new URL(loc, safeUrl).toString();
-    return safeFetchBytes(nextUrl, maxBytes, hops + 1);
-  }
-
-  if (!res.ok || !res.body) return null;
-
-  const contentLength = Number(res.headers.get('content-length') || 0);
-  if (contentLength > maxBytes) return null;
-
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return null;
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        res = await fetch(safeUrl.toString(), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(20_000),
+          // @ts-expect-error undici dispatcher supported in Node fetch
+          dispatcher,
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            Accept: 'image/avif,image/webp,image/apng,image/*,application/json,text/html;q=0.9,*/*;q=0.8',
+          },
+        });
+        break;
+      } catch {
+        if (attempt === 1) return null;
       }
-      chunks.push(value);
     }
-  }
+    if (!res) return null;
 
-  return {
-    buffer: Buffer.concat(chunks),
-    contentType: (res.headers.get('content-type') || '').toLowerCase(),
-    finalUrl: safeUrl.toString(),
-  };
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) return null;
+      const nextUrl = new URL(loc, safeUrl).toString();
+      return safeFetchBytes(nextUrl, maxBytes, hops + 1);
+    }
+
+    if (!res.ok || !res.body) return null;
+
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > maxBytes) return null;
+
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+    }
+
+    return {
+      buffer: Buffer.concat(chunks),
+      contentType: (res.headers.get('content-type') || '').toLowerCase(),
+      finalUrl: safeUrl.toString(),
+    };
+  } finally {
+    await dispatcher.close().catch(() => {});
+  }
 }
 
 function extractMetaImageFromHtml(html: string, baseUrl: string): string | null {
@@ -163,15 +137,60 @@ export async function POST(request: Request) {
     const body = await request.json();
     const rawInput = typeof body.url === 'string' ? body.url.trim() : '';
     const mode = body.mode === 'embed' || body.mode === 'external_image' ? body.mode : 'auto';
-    const customPosterPath = typeof body.posterPath === 'string' && body.posterPath.startsWith('/uploads/')
-      ? body.posterPath.trim()
-      : null;
+    const posterAssetId = typeof body.posterAssetId === 'string' ? body.posterAssetId.trim() : null;
+
+    const cookieStore = await cookies();
+    let uploadSession = user ? null : cookieStore.get(UPLOAD_SESSION_COOKIE)?.value || null;
+    const isNewUploadSession = !user && !uploadSession;
+    if (isNewUploadSession) uploadSession = crypto.randomBytes(32).toString('hex');
+    const sessionHash = uploadSession ? crypto.createHash('sha256').update(uploadSession).digest('hex') : null;
+
+    // Verify ownership if caller supplied a posterAssetId; never trust raw client posterPath strings (IDOR prevention)
+    let customPosterPath: string | null = null;
+    if (posterAssetId) {
+      const [posterRow] = await db
+        .select({
+          filePath: mediaAssets.filePath,
+          mediaType: mediaAssets.mediaType,
+          uploaderId: mediaAssets.uploaderId,
+          uploadSessionHash: mediaAssets.uploadSessionHash,
+        })
+        .from(mediaAssets)
+        .where(and(eq(mediaAssets.id, posterAssetId), isNull(mediaAssets.albumId), isNull(mediaAssets.postId)))
+        .limit(1);
+      if (
+        posterRow &&
+        posterRow.mediaType === 'image' &&
+        ((user && posterRow.uploaderId === user.userId) || (!user && sessionHash && posterRow.uploadSessionHash === sessionHash))
+      ) {
+        customPosterPath = posterRow.filePath;
+      }
+    }
 
     const parsed = parseExternalMediaInput(rawInput, mode);
     if (!parsed) {
       return NextResponse.json(
         { error: 'Unsupported or invalid HTTPS external image/embed URL.' },
         { status: 400 }
+      );
+    }
+
+    const urlBlocked = await checkExternalUrlBlocked(parsed.url);
+    if (urlBlocked.matched) {
+      await recordUploadStrike({
+        userId: user?.userId ?? null,
+        ipAddress: getClientIp(request),
+        fingerprintId: urlBlocked.fingerprintId,
+        category: urlBlocked.category || 'other',
+        actionTaken: 'external_url_blocked',
+      });
+      return NextResponse.json(
+        {
+          blocked: true,
+          category: urlBlocked.category,
+          error: buildBlockedWarningMessage(urlBlocked.category),
+        },
+        { status: 451 }
       );
     }
 
@@ -214,12 +233,6 @@ export async function POST(request: Request) {
         // Non-fatal: external media can still attach without auto-fetched poster or with user-supplied cover
       }
     }
-
-    const cookieStore = await cookies();
-    let uploadSession = user ? null : cookieStore.get(UPLOAD_SESSION_COOKIE)?.value || null;
-    const isNewUploadSession = !user && !uploadSession;
-    if (isNewUploadSession) uploadSession = crypto.randomBytes(32).toString('hex');
-    const sessionHash = uploadSession ? crypto.createHash('sha256').update(uploadSession).digest('hex') : null;
 
     const assetId = crypto.randomUUID();
     const displayName = `${parsed.providerLabel} (${parsed.mediaType === 'video' ? 'Embed' : 'Image'})`;

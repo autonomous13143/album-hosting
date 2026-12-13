@@ -2,9 +2,35 @@ import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { comments, albums, users } from '@/db/schema';
 import { eq, desc } from 'drizzle-orm';
-import { getCurrentUser } from '@/lib/auth';
+import { getCurrentUser, canModerate, isAdmin } from '@/lib/auth';
+import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
 import crypto from 'crypto';
 import { canViewRestrictedAlbum, getAlbumRestriction } from '@/lib/album-restrictions';
+
+async function canAccessAlbumComments(album: {
+  id: string;
+  userId: string;
+  status: string;
+  visibility: string;
+  pinHash: string | null;
+  deletedAt: Date | null;
+}, viewer: Awaited<ReturnType<typeof getCurrentUser>>): Promise<boolean> {
+  if (album.deletedAt && !isAdmin(viewer)) return false;
+  if (album.status === 'restricted') {
+    const restriction = await getAlbumRestriction(album.id);
+    return canViewRestrictedAlbum(viewer, album.userId, restriction?.moderatorId);
+  }
+  const isOwner = !!viewer && viewer.userId === album.userId;
+  const isStaff = canModerate(viewer);
+  if (album.visibility !== 'public' && !isOwner && !isAdmin(viewer)) {
+    // Allow PIN-protected albums only for owner/admin on unauthenticated comment reads unless unlocked
+    if (!album.pinHash) return false;
+  }
+  if (album.status === 'draft' || album.status === 'staging' || album.status === 'pending_review' || album.status === 'rejected') {
+    return isOwner || isStaff;
+  }
+  return true;
+}
 
 export async function GET(request: Request) {
   try {
@@ -16,15 +42,18 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'albumId is required.' }, { status: 400 });
     }
 
-    const album = (await db.select({ id: albums.id, userId: albums.userId, status: albums.status })
-      .from(albums).where(eq(albums.id, albumId)).limit(1))[0];
+    const album = (await db.select({
+      id: albums.id,
+      userId: albums.userId,
+      status: albums.status,
+      visibility: albums.visibility,
+      pinHash: albums.pinHash,
+      deletedAt: albums.deletedAt,
+    }).from(albums).where(eq(albums.id, albumId)).limit(1))[0];
     if (!album) return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
-    if (album.status === 'restricted') {
-      const viewer = await getCurrentUser();
-      const restriction = await getAlbumRestriction(albumId);
-      if (!canViewRestrictedAlbum(viewer, album.userId, restriction?.moderatorId)) {
-        return NextResponse.json({ comments: [] });
-      }
+    const viewer = await getCurrentUser();
+    if (!(await canAccessAlbumComments(album, viewer))) {
+      return NextResponse.json({ comments: [] });
     }
 
     const commentList = await db
@@ -55,6 +84,11 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const rateCheck = checkRateLimit(request, 'chat');
+    if (!rateCheck.success) {
+      return createRateLimitResponse(rateCheck);
+    }
+
     await ensureDbInitialized();
     const user = await getCurrentUser();
     const body = await request.json();
@@ -73,11 +107,8 @@ export async function POST(request: Request) {
     if (albumExists.length === 0) {
       return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
     }
-    if (albumExists[0].status === 'restricted') {
-      const restriction = await getAlbumRestriction(albumId);
-      if (!canViewRestrictedAlbum(user, albumExists[0].userId, restriction?.moderatorId)) {
-        return NextResponse.json({ error: 'This album is restricted.' }, { status: 403 });
-      }
+    if (!(await canAccessAlbumComments(albumExists[0], user))) {
+      return NextResponse.json({ error: 'This album cannot accept comments.' }, { status: 403 });
     }
 
     // Anti-spam link filtering for non-staff

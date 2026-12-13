@@ -3,24 +3,81 @@ import { db, ensureDbInitialized } from '@/db';
 import { albums, albumItems, mediaAssets, posts } from '@/db/schema';
 import { eq, inArray } from 'drizzle-orm';
 import { getCurrentUser, canModerate, canBypassPrivatePin, isAdmin, verifyPassword } from '@/lib/auth';
-import { isPinLocked, recordPinFailure, pinLockedResponse } from '@/lib/ratelimit';
+import { isPinLocked, recordPinFailure, pinLockedResponse, checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
 import path from 'path';
 import fs from 'fs';
-import JSZip from 'jszip';
-import { Readable } from 'stream';
+import { createRequire } from 'module';
+import { PassThrough, Readable } from 'stream';
+const require = createRequire(import.meta.url);
+const archiver = require('archiver') as unknown as (
+  format: 'zip',
+  options?: { store?: boolean }
+) => import('archiver').Archiver;
 import { UPLOAD_DIR } from '@/lib/storage';
 import { canViewRestrictedAlbum, getAlbumRestriction, getRestrictedMediaModeratorsMap } from '@/lib/album-restrictions';
 import { getSiteSettings } from '@/lib/site-settings';
+import { assertSafePublicUrl } from '@/lib/ssrf';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
 }
 
-const MAX_CONCURRENT_ZIPS = 4;
+const MAX_CONCURRENT_ZIPS = 8;
 let activeZipStreams = 0;
+
+async function fetchSafeExternalImage(urlStr: string): Promise<{ buffer: Buffer; contentType: string } | null> {
+  let dispatcherToClose: { close: () => Promise<void> } | null = null;
+  try {
+    const { url: safeUrl, dispatcher } = await assertSafePublicUrl(urlStr);
+    dispatcherToClose = dispatcher;
+
+    const res = await fetch(safeUrl.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+      // @ts-expect-error undici dispatcher supported in Node fetch
+      dispatcher,
+      headers: { Accept: 'image/*' },
+    });
+    if (!res.ok || !res.body) return null;
+    const contentType = res.headers.get('content-type') || 'image/jpeg';
+    if (!contentType.startsWith('image/')) return null;
+
+    const MAX_EXT_BYTES = 15 * 1024 * 1024;
+    const len = Number(res.headers.get('content-length') || 0);
+    if (len > MAX_EXT_BYTES) return null;
+
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > MAX_EXT_BYTES) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+    }
+    return { buffer: Buffer.concat(chunks), contentType };
+  } catch {
+    return null;
+  } finally {
+    if (dispatcherToClose) {
+      await dispatcherToClose.close().catch(() => {});
+    }
+  }
+}
 
 export async function GET(request: Request, { params }: RouteParams) {
   try {
+    const rateCheck = checkRateLimit(request, 'media');
+    if (!rateCheck.success) {
+      return createRateLimitResponse(rateCheck);
+    }
     await ensureDbInitialized();
     const settings = await getSiteSettings();
     if (settings.disableDownloads) {
@@ -46,8 +103,11 @@ export async function GET(request: Request, { params }: RouteParams) {
     if (album.deletedAt && !isAdmin(user)) {
       return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
     }
+    if (album.autoDeleteAt && album.autoDeleteAt <= new Date() && !isAdmin(user)) {
+      return NextResponse.json({ error: 'Album has expired.' }, { status: 404 });
+    }
     const isOwner = !!user && user.userId === album.userId;
-    if (album.visibility !== 'public' && !isOwner && !isAdmin(user)) {
+    if (album.visibility !== 'public' && !album.pinHash && !isOwner && !isAdmin(user)) {
       return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
     }
 
@@ -57,7 +117,7 @@ export async function GET(request: Request, { params }: RouteParams) {
       if (!canViewRestrictedAlbum(user, album.userId, restriction?.moderatorId)) {
         return NextResponse.json({ error: 'This album is restricted.' }, { status: 404 });
       }
-    } else if (album.status === 'pending_review' || album.status === 'rejected') {
+    } else if (album.status === 'draft' || album.status === 'staging' || album.status === 'pending_review' || album.status === 'rejected') {
       const isAuthor = user && user.userId === album.userId;
       const isStaff = canModerate(user);
       if (!isAuthor && !isStaff) {
@@ -124,8 +184,45 @@ export async function GET(request: Request, { params }: RouteParams) {
       if (!target) {
         return NextResponse.json({ error: 'Media item not found in this album.' }, { status: 404 });
       }
-      if (target.sourceType && target.sourceType !== 'upload') {
-        return NextResponse.json({ error: 'External embedded media cannot be downloaded from local disk.' }, { status: 400 });
+      if (target.sourceType === 'embed') {
+        return NextResponse.json(
+          { error: 'Embedded third-party video players cannot be downloaded directly; use Open Source on the video.' },
+          { status: 400 }
+        );
+      }
+      if (target.sourceType === 'external_image') {
+        if (target.posterPath && target.posterPath.startsWith('/uploads/')) {
+          const cachedPath = path.join(UPLOAD_DIR, path.basename(target.posterPath));
+          if (fs.existsSync(cachedPath)) {
+            const stat = await fs.promises.stat(cachedPath);
+            const downloadName = (target.formattedName || target.originalName || path.basename(cachedPath)).replace(/["\r\n]/g, '_');
+            const fileStream = Readable.toWeb(fs.createReadStream(cachedPath)) as ReadableStream;
+            return new Response(fileStream, {
+              status: 200,
+              headers: {
+                'Content-Type': target.mimeType || 'image/jpeg',
+                'Content-Disposition': `attachment; filename="${downloadName}"`,
+                'Content-Length': String(stat.size),
+                'Cache-Control': 'no-store',
+              },
+            });
+          }
+        }
+        const extImg = await fetchSafeExternalImage(target.filePath);
+        if (!extImg) {
+          return NextResponse.json({ error: 'External image could not be fetched for download.' }, { status: 502 });
+        }
+        const ext = extImg.contentType.includes('png') ? '.png' : extImg.contentType.includes('webp') ? '.webp' : '.jpg';
+        const downloadName = `${(target.formattedName || target.originalName || 'image').replace(/["\r\n]/g, '_').replace(/\.[a-z0-9]+$/i, '')}${ext}`;
+        return new Response(new Uint8Array(extImg.buffer), {
+          status: 200,
+          headers: {
+            'Content-Type': extImg.contentType,
+            'Content-Disposition': `attachment; filename="${downloadName}"`,
+            'Content-Length': String(extImg.buffer.length),
+            'Cache-Control': 'no-store',
+          },
+        });
       }
       const diskPath = path.join(UPLOAD_DIR, path.basename(target.filePath));
       if (!fs.existsSync(diskPath)) {
@@ -162,28 +259,64 @@ export async function GET(request: Request, { params }: RouteParams) {
     };
 
     try {
-      const zip = new JSZip();
+      const archive = archiver('zip', { store: true });
+      const output = new PassThrough();
+      archive.pipe(output);
+
       const albumSlug = album.slug || 'album';
-
-      for (let i = 0; i < mediaList.length; i++) {
-        const m = mediaList[i];
-        if (m.sourceType && m.sourceType !== 'upload') continue;
-        const diskPath = path.join(UPLOAD_DIR, path.basename(m.filePath));
-
-        if (fs.existsSync(diskPath)) {
-          const ext = path.extname(diskPath) || (m.mediaType === 'video' ? '.mp4' : '.jpg');
-          const filename = m.formattedName || `${albumSlug}_${String(i + 1).padStart(2, '0')}${ext}`;
-          zip.file(filename, fs.createReadStream(diskPath), { compression: 'STORE' });
-        }
-      }
-
       const safeFilename = `${albumSlug.replace(/[^a-zA-Z0-9_-]/g, '_')}-media.zip`;
-      const nodeStream = zip.generateNodeStream({ streamFiles: true, compression: 'STORE' });
-      nodeStream.once('end', releaseZip);
-      nodeStream.once('close', releaseZip);
-      nodeStream.once('error', releaseZip);
 
-      return new NextResponse(Readable.toWeb(nodeStream as unknown as Readable) as unknown as BodyInit, {
+      const cleanup = () => {
+        releaseZip();
+        archive.abort();
+        if (!output.destroyed) output.destroy();
+      };
+      request.signal.addEventListener('abort', cleanup, { once: true });
+      output.once('end', releaseZip);
+      output.once('close', releaseZip);
+      output.once('error', releaseZip);
+      archive.once('error', cleanup);
+
+      // Stream entries sequentially in the background so only 1 file descriptor is open at a time
+      void (async () => {
+        let externalBudgetBytes = 64 * 1024 * 1024; // 64 MB cap for external image buffering
+        try {
+          for (let i = 0; i < mediaList.length; i++) {
+            if (request.signal.aborted) break;
+            const m = mediaList[i];
+            if (m.sourceType === 'embed') continue;
+            if (m.sourceType === 'external_image') {
+              const cachedPath = m.posterPath?.startsWith('/uploads/')
+                ? path.join(UPLOAD_DIR, path.basename(m.posterPath))
+                : null;
+              if (cachedPath && fs.existsSync(cachedPath)) {
+                const filename = m.formattedName || `${albumSlug}_${String(i + 1).padStart(2, '0')}.jpg`;
+                archive.file(cachedPath, { name: filename });
+              } else if (externalBudgetBytes > 0) {
+                const extImg = await fetchSafeExternalImage(m.filePath);
+                if (extImg && extImg.buffer.length <= externalBudgetBytes) {
+                  externalBudgetBytes -= extImg.buffer.length;
+                  const ext = extImg.contentType.includes('png') ? '.png' : extImg.contentType.includes('webp') ? '.webp' : '.jpg';
+                  const filename = m.formattedName || `${albumSlug}_${String(i + 1).padStart(2, '0')}${ext}`;
+                  archive.append(extImg.buffer, { name: filename });
+                }
+              }
+              continue;
+            }
+            const diskPath = path.join(UPLOAD_DIR, path.basename(m.filePath));
+            if (fs.existsSync(diskPath)) {
+              const ext = path.extname(diskPath) || (m.mediaType === 'video' ? '.mp4' : '.jpg');
+              const filename = m.formattedName || `${albumSlug}_${String(i + 1).padStart(2, '0')}${ext}`;
+              archive.file(diskPath, { name: filename });
+            }
+          }
+          await archive.finalize();
+        } catch {
+          cleanup();
+        }
+      })();
+
+      return new NextResponse(Readable.toWeb(output) as unknown as BodyInit, {
         status: 200,
         headers: {
           'Content-Type': 'application/zip',

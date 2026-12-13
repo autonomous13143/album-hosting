@@ -64,7 +64,7 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark`}
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark beta-glass`}
     >
       <head>
         <script
@@ -77,6 +77,11 @@ export default function RootLayout({
                   document.documentElement.classList.add(theme);
                 } else {
                   document.documentElement.classList.add('dark');
+                }
+                if (localStorage.getItem('beta-glass') === 'off') {
+                  document.documentElement.classList.remove('beta-glass');
+                } else {
+                  document.documentElement.classList.add('beta-glass');
                 }
               } catch (e) {}
             `,

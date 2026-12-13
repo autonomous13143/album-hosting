@@ -10,10 +10,10 @@ const csp = [
   `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' https: data: blob:",
-  "media-src 'self' blob:",
+  "media-src 'self' https: blob:",
   `frame-src 'self' ${EMBED_CSP_ORIGINS.join(" ")}`,
   "font-src 'self' data:",
-  "connect-src 'self'",
+  "connect-src 'self' https:",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -23,6 +23,7 @@ const csp = [
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   compress: true,
+  serverExternalPackages: ['archiver', 'sharp', 'bullmq', 'ioredis', 'pg', 'undici'],
   outputFileTracingExcludes: {
     '*': ['./local.db*', './test.db*', './uploads/**/*', 'local.db*', 'test.db*', 'uploads/**/*'],
   },

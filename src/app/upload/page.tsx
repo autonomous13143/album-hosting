@@ -248,6 +248,35 @@ export default function UploadPage() {
     }
     if (newItems.length > 0) {
       setQueue((prev) => [...prev, ...newItems]);
+
+      // Instant Layer 1 preflight check against taken-down DMCA / non-consensual hashes
+      if (typeof window !== 'undefined' && window.crypto?.subtle) {
+        void (async () => {
+          for (const item of newItems) {
+            if (!item.file || item.file.size > 50 * 1024 * 1024) continue;
+            try {
+              const buf = await item.file.arrayBuffer();
+              const hashBuf = await window.crypto.subtle.digest('SHA-256', buf);
+              const sha256 = Array.from(new Uint8Array(hashBuf))
+                .map((b) => b.toString(16).padStart(2, '0'))
+                .join('');
+              const res = await fetch('/api/upload/preflight', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sha256 }),
+              });
+              const data = await res.json().catch(() => ({}));
+              if (data.blocked) {
+                setQueue((prev) => prev.filter((q) => q.id !== item.id));
+                if (item.previewUrl.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
+                setGeneralError(data.warning || 'Upload blocked: This media matches previously taken-down content.');
+              }
+            } catch {
+              // Non-fatal; server-side upload route enforces Layer 1 & Layer 2 unconditionally
+            }
+          }
+        })();
+      }
     }
   };
 
@@ -406,7 +435,15 @@ export default function UploadPage() {
 
       xhr.onload = () => {
         if (xhr.status === 429) {
-          // Graceful rate limit handling: pause and auto-retry without breaking the queue
+          const attempts = (item as QueueItem & { _retries?: number })._retries ?? 0;
+          if (attempts >= 5) {
+            setQueue((prev) =>
+              prev.map((q) => (q.id === item.id ? { ...q, status: 'error', errorMessage: 'Rate limit exceeded. Please retry later.' } : q))
+            );
+            reject(new Error('Rate limit exceeded after multiple retries.'));
+            return;
+          }
+          (item as QueueItem & { _retries?: number })._retries = attempts + 1;
           setUploadProgressText(`Rate limit pause: retrying file ${index} of ${queue.length} in 2.5 seconds...`);
           setTimeout(() => {
             uploadSingleFile(item, albumTitle, index).then(resolve).catch(reject);
@@ -471,7 +508,7 @@ export default function UploadPage() {
   };
 
   const uploadExternalItem = async (item: QueueItem): Promise<string> => {
-    let posterPath: string | undefined;
+    let posterAssetId: string | undefined;
     if (item.customPosterFile) {
       const posterRes = await fetch('/api/upload', {
         method: 'POST',
@@ -483,7 +520,7 @@ export default function UploadPage() {
       });
       if (posterRes.ok) {
         const posterJson = await posterRes.json();
-        posterPath = posterJson.asset?.posterPath || posterJson.asset?.filePath;
+        posterAssetId = posterJson.asset?.id;
       }
     }
 
@@ -493,7 +530,7 @@ export default function UploadPage() {
       body: JSON.stringify({
         url: item.externalUrl,
         mode: item.sourceType,
-        posterPath,
+        posterAssetId,
       }),
     });
     const data = await res.json();
@@ -523,6 +560,15 @@ export default function UploadPage() {
 
     if (queue.length === 0) {
       setGeneralError('Please select at least one image or video to upload.');
+      return;
+    }
+
+    if (albumType === 'pics_only' && queue.some((q) => q.mediaType === 'video')) {
+      setGeneralError('Photos Only albums cannot contain video files. Remove videos or switch Album Type to Combined.');
+      return;
+    }
+    if (albumType === 'vids_only' && queue.some((q) => q.mediaType === 'image')) {
+      setGeneralError('Videos Only albums cannot contain image files. Remove images or switch Album Type to Combined.');
       return;
     }
 

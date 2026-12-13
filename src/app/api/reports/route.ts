@@ -1,10 +1,18 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
-import { reports, albums, moderationLogs, mediaAssets, users } from '@/db/schema';
+import { reports, albums, posts, albumItems, moderationLogs, mediaAssets, users } from '@/db/schema';
 import { eq, desc, and, or, inArray, lte } from 'drizzle-orm';
 import { getCurrentUser, canModerate, isAdmin, getClientIp } from '@/lib/auth';
 import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
 import { invalidateCachePrefix } from '@/lib/cache';
+import { UPLOAD_DIR } from '@/lib/storage';
+import {
+  computeImageDHash,
+  computeVideoKeyframeHashes,
+  registerBlockedFingerprint,
+} from '@/lib/fingerprint';
+import fs from 'fs';
+import path from 'path';
 import crypto from 'crypto';
 
 export const VALID_REPORT_CATEGORIES = [
@@ -273,6 +281,20 @@ export async function PATCH(request: Request) {
     const report = existingList[0];
     const now = new Date();
 
+    if (restrictAlbum && report.entityType === 'album') {
+      const [targetAlbum] = await db
+        .select({ visibility: albums.visibility, pinHash: albums.pinHash })
+        .from(albums)
+        .where(eq(albums.id, report.entityId))
+        .limit(1);
+      if (targetAlbum && (targetAlbum.visibility !== 'public' || Boolean(targetAlbum.pinHash)) && !isAdmin(currentUser)) {
+        return NextResponse.json(
+          { error: 'Only administrators can restrict private or PIN-protected albums.' },
+          { status: 403 }
+        );
+      }
+    }
+
     await db
       .update(reports)
       .set({
@@ -287,12 +309,50 @@ export async function PATCH(request: Request) {
 
     // Optional 1-click album freeze upon report resolution
     if (restrictAlbum && report.entityType === 'album') {
+      // Auto-register takedown fingerprints for severe policy violations (non_consensual / underage)
+      if (report.category === 'non_consensual' || report.category === 'underage') {
+        const blockCat = report.category === 'underage' ? 'csam_illegal' : 'non_consensual';
+        const targetAssets = await db.select().from(mediaAssets).where(eq(mediaAssets.albumId, report.entityId));
+        for (const asset of targetAssets) {
+          let pHash: string | null = null;
+          if (asset.sourceType === 'upload') {
+            const diskPath = path.join(UPLOAD_DIR, path.basename(asset.filePath));
+            if (fs.existsSync(diskPath)) {
+              if (asset.mediaType === 'image') {
+                const buf = await fs.promises.readFile(diskPath).catch(() => null);
+                if (buf) pHash = await computeImageDHash(buf);
+              } else if (asset.mediaType === 'video') {
+                pHash = await computeVideoKeyframeHashes(diskPath);
+              }
+            }
+          }
+          await registerBlockedFingerprint({
+            sha256: asset.fileHash,
+            perceptualHash: pHash,
+            externalUrl: asset.sourceType !== 'upload' ? asset.filePath : null,
+            mediaType: asset.sourceType === 'upload' ? asset.mediaType : 'external',
+            category: blockCat,
+            reason: `Report Enforcement (${report.category})`,
+            sourceReportId: report.id,
+            blockedBy: currentUser.userId,
+          });
+        }
+      }
+
       await db
         .update(albums)
         .set({ status: 'restricted', updatedAt: now })
         .where(eq(albums.id, report.entityId));
+      const items = await db.select({ postId: albumItems.postId }).from(albumItems).where(eq(albumItems.albumId, report.entityId));
+      const postIds = items.map((i) => i.postId);
+      if (postIds.length > 0) {
+        await db.update(posts).set({ status: 'restricted', updatedAt: now }).where(inArray(posts.id, postIds));
+      }
       invalidateCachePrefix('albums:');
       invalidateCachePrefix('reels:');
+      invalidateCachePrefix('uploads-acl:');
+      invalidateCachePrefix('recommended:');
+      invalidateCachePrefix('connected:');
 
       await db.insert(moderationLogs).values({
         id: crypto.randomUUID(),
@@ -301,6 +361,16 @@ export async function PATCH(request: Request) {
         moderatorId: currentUser.userId,
         action: 'restrict',
         reason: `Community Report Enforcement (${report.category}): ${actionNotes || report.reason}`,
+        createdAt: now,
+      });
+    } else if (status !== 'pending') {
+      await db.insert(moderationLogs).values({
+        id: crypto.randomUUID(),
+        entityId: report.entityId,
+        entityType: report.entityType,
+        moderatorId: currentUser.userId,
+        action: status === 'resolved' ? 'approve' : 'reject',
+        reason: `Report ${status} (${report.category}): ${actionNotes || report.reason}`,
         createdAt: now,
       });
     }
@@ -335,6 +405,15 @@ export async function DELETE(request: Request) {
     }
 
     await db.delete(reports).where(eq(reports.id, reportId));
+    await db.insert(moderationLogs).values({
+      id: crypto.randomUUID(),
+      entityId: reportId,
+      entityType: 'album',
+      moderatorId: currentUser.userId,
+      action: 'delete',
+      reason: `Report ${reportId} deleted by admin.`,
+      createdAt: new Date(),
+    });
 
     return NextResponse.json({
       success: true,

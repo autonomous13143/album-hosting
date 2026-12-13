@@ -354,12 +354,12 @@ function ReelsContent() {
                   ref={(el) => {
                     videoRefs.current[idx] = el;
                   }}
-                  src={reel.filePath}
+                  src={Math.abs(idx - activeIndex) <= 2 ? reel.filePath : undefined}
                   poster={reel.posterPath || undefined}
                   loop
                   muted={muted}
                   playsInline
-                  preload={Math.abs(idx - activeIndex) <= 1 ? 'auto' : 'metadata'}
+                  preload={Math.abs(idx - activeIndex) <= 1 ? 'auto' : 'none'}
                   onTimeUpdate={(e) => {
                     const v = e.currentTarget;
                     if (v.duration > 0) {
@@ -547,7 +547,7 @@ function ReelsContent() {
                 <div className="flex-1">
                   <MentionTextarea
                     rows={2}
-                    maxLength={2000}
+                    maxLength={300}
                     required
                     placeholder="Add a comment... Use @username to tag"
                     value={commentText}
