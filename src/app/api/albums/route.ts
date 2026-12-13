@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { db, ensureDbInitialized } from '@/db';
+import { db, isPostgresDb, ensureDbInitialized } from '@/db';
 import { albums, albumItems, posts, mediaAssets, users, tags as tagsTable, likes, savedAlbums } from '@/db/schema';
-import { eq, desc, and, or, inArray, count, lte, gte, isNull, gt, isNotNull, like, ne, sql } from 'drizzle-orm';
+import { eq, desc, and, or, inArray, count, lte, gte, isNull, gt, isNotNull, like, ilike, ne, sql } from 'drizzle-orm';
 import {
   getCurrentUser,
   canModerate,
@@ -158,13 +158,14 @@ export async function GET(request: Request) {
     if (q && q.trim()) {
       const cleanQ = q.trim().replace(/^@/, '');
       const searchPattern = `%${cleanQ}%`;
+      const ciLike = isPostgresDb ? ilike : like;
       conditions.push(
         or(
-          like(albums.title, searchPattern),
-          like(albums.description, searchPattern),
-          like(albums.tags, searchPattern),
-          like(users.username, searchPattern),
-          like(users.displayName, searchPattern)
+          ciLike(albums.title, searchPattern),
+          ciLike(albums.description, searchPattern),
+          ciLike(albums.tags, searchPattern),
+          ciLike(users.username, searchPattern),
+          ciLike(users.displayName, searchPattern)
         )
       );
     }
@@ -370,7 +371,7 @@ export async function GET(request: Request) {
         .where(
           and(
             eq(users.status, 'active'),
-            or(like(users.username, searchPattern), like(users.displayName, searchPattern))
+            or((isPostgresDb ? ilike : like)(users.username, searchPattern), (isPostgresDb ? ilike : like)(users.displayName, searchPattern))
           )
         )
         .limit(8);

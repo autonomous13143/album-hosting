@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { db, ensureDbInitialized } from '@/db';
+import { db, isPostgresDb, ensureDbInitialized } from '@/db';
 import { users } from '@/db/schema';
-import { and, eq, like, ne } from 'drizzle-orm';
+import { and, eq, ilike, like, ne } from 'drizzle-orm';
 
 export async function GET(request: Request) {
   try {
@@ -22,7 +22,7 @@ export async function GET(request: Request) {
         and(
           eq(users.status, 'active'),
           ne(users.role, 'anonymous'),
-          q ? like(users.username, `${q}%`) : undefined
+          q ? (isPostgresDb ? ilike : like)(users.username, `${q}%`) : undefined
         )
       )
       .limit(8);
