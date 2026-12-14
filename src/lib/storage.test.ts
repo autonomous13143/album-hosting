@@ -164,6 +164,104 @@ describe('Storage & File Validation with Strict Limits', () => {
 
     await deleteUploadedFile(result.filePath);
   });
+
+  it('strips EXIF/metadata from WebP and GIF via stripImageMetadata and saveThumbnailFromBuffer', async () => {
+    const sharp = (await import('sharp')).default;
+    const rawWebpWithExif = await sharp({
+      create: { width: 32, height: 32, channels: 3, background: { r: 220, g: 40, b: 80 } },
+    })
+      .webp()
+      .withExif({ IFD0: { Copyright: 'SecretCameraOwner', Make: 'TestCam' } })
+      .toBuffer();
+
+    const metaBefore = await sharp(rawWebpWithExif).metadata();
+    expect(metaBefore.exif).toBeDefined();
+
+    const { stripImageMetadata, saveThumbnailFromBuffer } = await import('./storage');
+    const stripped = await stripImageMetadata(rawWebpWithExif, 'image/webp');
+    expect(stripped.stripped).toBe(true);
+    const metaAfter = await sharp(stripped.buffer).metadata();
+    expect(metaAfter.exif).toBeUndefined();
+
+    const thumbPath = await saveThumbnailFromBuffer(rawWebpWithExif, 'webp-exif-test');
+    expect(thumbPath).toBeTruthy();
+    const fs = await import('fs');
+    const path = await import('path');
+    const thumbDiskPath = path.join(UPLOAD_DIR, path.basename(thumbPath!));
+    const thumbMeta = await sharp(await fs.promises.readFile(thumbDiskPath)).metadata();
+    expect(thumbMeta.exif).toBeUndefined();
+
+    await deleteUploadedFile(thumbPath!);
+  });
+
+  it('guards .chunks paths against traversal and purges stale chunk dirs', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const { getChunkSessionDir, getChunksRootDir, purgeStaleChunkSessions } = await import('./storage');
+
+    expect(() => getChunkSessionDir('../escape')).toThrow();
+    expect(() => getChunkSessionDir('abc/../../etc')).toThrow();
+
+    const staleId = 'a'.repeat(32);
+    const freshId = 'b'.repeat(32);
+    const staleDir = getChunkSessionDir(staleId);
+    const freshDir = getChunkSessionDir(freshId);
+    await fs.promises.mkdir(staleDir, { recursive: true });
+    await fs.promises.mkdir(freshDir, { recursive: true });
+
+    await fs.promises.writeFile(
+      path.join(staleDir, 'meta.json'),
+      JSON.stringify({ uploadId: staleId, updatedAt: Date.now() - 48 * 60 * 60 * 1000 })
+    );
+    await fs.promises.writeFile(
+      path.join(freshDir, 'meta.json'),
+      JSON.stringify({ uploadId: freshId, updatedAt: Date.now() })
+    );
+
+    const purged = await purgeStaleChunkSessions(24 * 60 * 60 * 1000);
+    expect(purged).toBeGreaterThanOrEqual(1);
+    expect(fs.existsSync(staleDir)).toBe(false);
+    expect(fs.existsSync(freshDir)).toBe(true);
+
+    await fs.promises.rm(getChunksRootDir(), { recursive: true, force: true });
+  });
+
+  it('keeps shared disk files in removeFiles until last DB reference is removed', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const crypto = await import('crypto');
+    const { db, ensureDbInitialized } = await import('@/db');
+    const { mediaAssets } = await import('@/db/schema');
+    const { removeFiles } = await import('./purge');
+
+    await ensureDbInitialized();
+    const sharedFilename = `shared-${crypto.randomUUID()}.jpg`;
+    const sharedPath = `/uploads/${sharedFilename}`;
+    const diskPath = path.join(UPLOAD_DIR, sharedFilename);
+    await fs.promises.mkdir(UPLOAD_DIR, { recursive: true });
+    await fs.promises.writeFile(diskPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+
+    const assetId = crypto.randomUUID();
+    await db.insert(mediaAssets).values({
+      id: assetId,
+      mediaType: 'image',
+      filePath: sharedPath,
+      originalName: sharedFilename,
+      mimeType: 'image/jpeg',
+      fileSize: 4,
+      createdAt: new Date(),
+    });
+
+    // Still referenced in media_assets -> MUST NOT unlink
+    await removeFiles([sharedPath]);
+    expect(fs.existsSync(diskPath)).toBe(true);
+
+    // Delete DB row, then removeFiles -> MUST unlink
+    const { eq } = await import('drizzle-orm');
+    await db.delete(mediaAssets).where(eq(mediaAssets.id, assetId));
+    await removeFiles([sharedPath]);
+    expect(fs.existsSync(diskPath)).toBe(false);
+  });
 });
 
 

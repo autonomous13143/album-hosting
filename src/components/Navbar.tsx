@@ -39,9 +39,7 @@ export default function Navbar() {
   const [siteActive, setSiteActive] = useState(1);
   const [showBottomBar, setShowBottomBar] = useState(true);
   const [theme, setTheme] = useState<'dark' | 'light' | 'midnight'>('dark');
-  const [betaGlass, setBetaGlass] = useState(true);
   const [mounted, setMounted] = useState(false);
-  const [currentQueryType, setCurrentQueryType] = useState<string | null>(null);
 
   const router = useRouter();
   const pathname = usePathname();
@@ -50,10 +48,6 @@ export default function Navbar() {
     queueMicrotask(() => {
       setMounted(true);
       setShowBottomBar(true);
-      if (typeof window !== 'undefined') {
-        const params = new URLSearchParams(window.location.search);
-        setCurrentQueryType(params.get('type'));
-      }
     });
   }, [pathname]);
 
@@ -64,34 +58,15 @@ export default function Navbar() {
         if (cl.contains('light')) setTheme('light');
         else if (cl.contains('midnight')) setTheme('midnight');
         else setTheme('dark');
-
-        const savedBeta = typeof localStorage !== 'undefined' ? localStorage.getItem('beta-glass') : null;
-        const enabled = savedBeta !== 'off';
-        setBetaGlass(enabled);
-        if (enabled) cl.add('beta-glass');
-        else cl.remove('beta-glass');
       }
     });
   }, []);
-
-  const toggleBetaGlass = () => {
-    if (typeof document === 'undefined') return;
-    const next = !betaGlass;
-    setBetaGlass(next);
-    if (next) {
-      document.documentElement.classList.add('beta-glass');
-      localStorage.setItem('beta-glass', 'on');
-    } else {
-      document.documentElement.classList.remove('beta-glass');
-      localStorage.setItem('beta-glass', 'off');
-    }
-  };
 
   const toggleTheme = () => {
     if (typeof document === 'undefined') return;
     const order: Array<'dark' | 'light' | 'midnight'> = ['dark', 'light', 'midnight'];
     const next = order[(order.indexOf(theme) + 1) % order.length];
-    document.documentElement.classList.remove('dark', 'light', 'midnight', 'velvet');
+    document.documentElement.classList.remove('dark', 'light', 'midnight');
     document.documentElement.classList.add(next);
     localStorage.setItem('theme', next);
     setTheme(next);
@@ -199,21 +174,21 @@ export default function Navbar() {
           showBottomBar ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0 pointer-events-none'
         }`}
       >
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3 min-w-0">
+        <div className="max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-1.5 sm:gap-3 min-w-0 overflow-hidden">
           {/* Left: Logo & Brand Name */}
-          <Link href="/albums" className="flex items-center gap-2.5 group shrink-0">
-            <div className="relative">
+          <Link href="/albums" className="flex items-center gap-1.5 sm:gap-2.5 group shrink-0 min-w-0">
+            <div className="relative shrink-0">
               <Image
                 src="/logo.jpg"
                 alt="Album Hosting logo"
                 width={36}
                 height={36}
-                className="rounded-xl border border-zinc-700/80 object-cover"
+                className="w-7 h-7 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl border border-zinc-700/80 object-cover aspect-square"
               />
             </div>
 
-            <div className="flex flex-col">
-              <span className="font-black text-base sm:text-xl tracking-tight text-white group-hover:text-pink-300 transition-colors">
+            <div className="flex flex-col min-w-0">
+              <span className="font-black text-sm sm:text-xl tracking-tight text-white group-hover:text-pink-300 transition-colors whitespace-nowrap">
                 Album<span className="text-[#ec4899]">Hosting</span>
               </span>
             </div>
@@ -255,13 +230,13 @@ export default function Navbar() {
               <Link
                 href="/albums"
                 className={`relative z-10 glass-hover w-[84px] justify-center flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer ${
-                  (pathname === '/albums' || pathname === '/') && (!mounted || !currentQueryType)
+                  (pathname === '/albums' || pathname === '/') && mounted
                     ? 'text-white'
                     : 'text-zinc-300 hover:text-white hover:bg-white/10'
                 }`}
                 title="All Albums"
               >
-                <FolderArchive className={`w-3.5 h-3.5 ${(pathname === '/albums' || pathname === '/') && (!mounted || !currentQueryType) ? 'text-[#ec4899]' : 'text-zinc-400'}`} />
+                <FolderArchive className={`w-3.5 h-3.5 ${(pathname === '/albums' || pathname === '/') && mounted ? 'text-[#ec4899]' : 'text-zinc-400'}`} />
                 <span>Albums</span>
               </Link>
 
@@ -412,73 +387,59 @@ export default function Navbar() {
           <div className="flex md:hidden items-center gap-1 shrink-0">
             {isStaff && (
               <span
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#121216] border border-zinc-800 text-[10px] font-bold text-zinc-200"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#121216] border border-zinc-800 text-[10px] font-bold text-zinc-200 shrink-0 whitespace-nowrap"
                 title="Active users on site (Staff only)"
               >
-                <Eye className="w-3 h-3 text-emerald-400" />
+                <Eye className="w-3 h-3 text-emerald-400 shrink-0" />
                 <span>{siteActive}</span>
               </span>
             )}
             {isStaff && (
               <Link
                 href="/moderation"
-                className={`w-8 h-8 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
+                className={`w-7 h-7 aspect-square shrink-0 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
                   pathname.startsWith('/moderation')
                     ? 'bg-pink-500/15 border-pink-500/60 text-pink-400'
                     : 'bg-[#121216] border-zinc-800 text-zinc-400 hover:text-pink-400 hover:border-pink-500/40'
                 }`}
                 title="Moderation Portal"
               >
-                <ShieldCheck className="w-4 h-4" />
+                <ShieldCheck className="w-3.5 h-3.5" />
               </Link>
             )}
 
             {currentUser?.role === 'admin' && (
               <Link
                 href="/admin"
-                className={`w-8 h-8 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
+                className={`w-7 h-7 aspect-square shrink-0 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
                   pathname.startsWith('/admin')
                     ? 'bg-[#ec4899] border-pink-500 text-white'
                     : 'bg-[#121216] border-zinc-800 text-zinc-400 hover:text-pink-400 hover:border-pink-500/40'
                 }`}
                 title="Administrator Console"
               >
-                <ShieldAlert className="w-4 h-4" />
+                <ShieldAlert className="w-3.5 h-3.5" />
               </Link>
             )}
 
             <button
               type="button"
-              onClick={toggleBetaGlass}
-              className={`glass-hover inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full text-[9px] sm:text-[10px] font-black tracking-wider border cursor-pointer ${
-                betaGlass
-                  ? 'bg-pink-500/15 border-pink-400/40 text-pink-300 shadow-[0_0_12px_rgba(236,72,153,0.2)]'
-                  : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
-              }`}
-              title="Toggle Glassmorphism Beta UI"
-            >
-              <Sparkles className="w-3 h-3" />
-              <span>UI BETA</span>
-            </button>
-
-            <button
-              type="button"
               onClick={toggleTheme}
-              className="glass-hover w-8 h-8 rounded-full bg-[#121216] border border-zinc-800 flex items-center justify-center text-white cursor-pointer"
+              className="glass-hover w-7 h-7 aspect-square shrink-0 rounded-full bg-[#121216] border border-zinc-800 flex items-center justify-center text-white cursor-pointer"
               title={`Theme: ${theme} (click to switch)`}
             >
               {theme === 'dark' ? (
-                <Sun className="w-4 h-4 text-amber-400" />
+                <Sun className="w-3.5 h-3.5 text-amber-400" />
               ) : theme === 'light' ? (
-                <Sparkles className="w-4 h-4 text-sky-400" />
+                <Sparkles className="w-3.5 h-3.5 text-sky-400" />
               ) : (
-                <Moon className="w-4 h-4 text-violet-400" />
+                <Moon className="w-3.5 h-3.5 text-violet-400" />
               )}
             </button>
 
             <Link
               href="/profile"
-              className="relative w-8 h-8 rounded-full cursor-pointer group"
+              className="relative w-7 h-7 aspect-square shrink-0 rounded-full cursor-pointer group"
               title={loading ? 'Profile' : currentUser ? `@${currentUser.username}` : 'Profile'}
             >
               <div
@@ -492,11 +453,11 @@ export default function Navbar() {
                   /* eslint-disable-next-line @next/next/no-img-element */
                   <img src={currentUser.avatarUrl} alt={currentUser.username} className="w-full h-full object-cover" />
                 ) : (
-                  <User className="w-4 h-4" />
+                  <User className="w-3.5 h-3.5" />
                 )}
               </div>
               {currentUser && (
-                <span className="absolute -top-0.5 -right-0.5 z-10 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-[#0a0a0d]" />
+                <span className="absolute -top-0.5 -right-0.5 z-10 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-[#0a0a0d]" />
               )}
             </Link>
           </div>
@@ -564,7 +525,7 @@ export default function Navbar() {
           <Link
             href="/albums"
             className={`relative z-10 glass-hover flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl font-bold ${
-              (pathname === '/albums' || pathname === '/') && (!mounted || !currentQueryType) && !mobileSearchOpen
+              (pathname === '/albums' || pathname === '/') && !mobileSearchOpen
                 ? 'text-pink-300'
                 : 'text-zinc-300 hover:text-pink-300 hover:bg-white/10'
             }`}

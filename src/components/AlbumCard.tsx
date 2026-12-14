@@ -1,12 +1,10 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import {
   Eye,
-  Camera,
-  Film,
   Layers,
   User,
   Lock,
@@ -25,6 +23,7 @@ export interface AlbumCardData {
   title: string;
   description?: string | null;
   type: 'pics_only' | 'vids_only' | 'combined';
+  status?: string;
   visibility?: 'public' | 'unlisted';
   isProtected?: boolean;
   autoDeleteAt?: string | Date | null;
@@ -72,6 +71,15 @@ function formatShortDate(dateInput?: string | Date | number | null): string {
   return `${dd}-${mm}-${yy}`;
 }
 
+function formatAutoDeleteRemaining(autoDeleteAt: string | Date, nowMs: number): string {
+  const targetMs = (autoDeleteAt instanceof Date ? autoDeleteAt : new Date(autoDeleteAt)).getTime();
+  if (!Number.isFinite(targetMs)) return 'Timed';
+  const diffMins = Math.max(1, Math.ceil((targetMs - nowMs) / 60_000));
+  if (diffMins < 60) return `${diffMins}m`;
+  const hrs = Math.round(diffMins / 60);
+  return `${Math.min(24, hrs)}h`;
+}
+
 export default function AlbumCard({ album, discreetMode = false }: AlbumCardProps) {
   const [isHovered, setIsHovered] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
@@ -79,6 +87,11 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
   const [saving, setSaving] = useState(false);
   const [liked, setLiked] = useState(Boolean(album.isLiked));
   const [likesCount, setLikesCount] = useState(album.likeCount || 0);
+  const [nowMs, setNowMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    queueMicrotask(() => setNowMs(Date.now()));
+  }, []);
 
   const handleToggleSave = async (e: React.MouseEvent) => {
     e.preventDefault();
@@ -157,7 +170,7 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
               alt={album.title}
               fill
               draggable={false}
-              unoptimized={album.visibility === 'unlisted'}
+              unoptimized={album.visibility === 'unlisted' || album.status !== 'approved'}
               sizes="(max-width: 640px) 50vw, (max-width: 1024px) 25vw, 15vw"
               onError={() => setCoverFailed(true)}
               className={`object-cover transition-all duration-300 group-hover:scale-105 pointer-events-auto ${
@@ -177,13 +190,7 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
           />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center bg-[#121216] text-zinc-500 group-hover:text-pink-400 transition-colors">
-            {album.type === 'vids_only' ? (
-              <Film className="w-10 h-10 opacity-70 text-pink-400" />
-            ) : album.type === 'pics_only' ? (
-              <Camera className="w-10 h-10 opacity-70 text-pink-400" />
-            ) : (
-              <Layers className="w-10 h-10 opacity-70 text-pink-400" />
-            )}
+            <Layers className="w-10 h-10 opacity-70 text-pink-400" />
             <span className="text-[10px] uppercase font-bold tracking-wider mt-1 text-zinc-400">Album</span>
           </div>
         )}
@@ -234,22 +241,39 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
           </div>
         </div>
 
-        {/* Top-Right Status Badges (24H / Lock only if present) */}
-        {(album.autoDeleteAt && new Date(album.autoDeleteAt) > new Date()) || album.isProtected ? (
-          <div className="absolute top-2 right-2 flex items-center gap-1 z-20">
-            {album.autoDeleteAt && new Date(album.autoDeleteAt) > new Date() && (
-              <div className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-500/90 text-black font-extrabold text-[10px]" title="24h Auto-Delete">
-                <Clock className="w-2.5 h-2.5" />
-                <span>24H</span>
-              </div>
-            )}
-            {album.isProtected && (
-              <div className="p-1.5 rounded-full bg-black/45 backdrop-blur-md text-pink-400 border border-white/10" title="PIN Protected">
-                <Lock className="w-3 h-3" />
-              </div>
-            )}
-          </div>
-        ) : null}
+        {/* Top-Right Status Badges (Timed Auto-Delete / Lock only if present) */}
+        {(() => {
+          const autoDeleteMs = album.autoDeleteAt
+            ? (album.autoDeleteAt instanceof Date ? album.autoDeleteAt : new Date(album.autoDeleteAt)).getTime()
+            : NaN;
+          const showAutoDelete =
+            Boolean(album.autoDeleteAt) &&
+            Number.isFinite(autoDeleteMs) &&
+            (nowMs === null || autoDeleteMs > nowMs);
+          if (!showAutoDelete && !album.isProtected) return null;
+          const timerLabel =
+            showAutoDelete && album.autoDeleteAt && nowMs !== null
+              ? formatAutoDeleteRemaining(album.autoDeleteAt, nowMs)
+              : 'Timed';
+          return (
+            <div className="absolute top-2 right-2 flex items-center gap-1 z-20">
+              {showAutoDelete && (
+                <div
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-500/90 text-black font-extrabold text-[10px]"
+                  title="Timed Auto-Delete"
+                >
+                  <Clock className="w-2.5 h-2.5" />
+                  <span>{timerLabel}</span>
+                </div>
+              )}
+              {album.isProtected && (
+                <div className="p-1.5 rounded-full bg-black/45 backdrop-blur-md text-pink-400 border border-white/10" title="PIN Protected">
+                  <Lock className="w-3 h-3" />
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Bottom-Right Red Media Count Pill */}
         {typeof album.mediaCount === 'number' && album.mediaCount > 0 && (

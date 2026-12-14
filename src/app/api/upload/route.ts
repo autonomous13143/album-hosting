@@ -1,8 +1,15 @@
 import { NextResponse } from 'next/server';
-import { deleteUploadedFile, saveUploadedStream, UPLOAD_DIR } from '@/lib/storage';
+import {
+  deleteUploadedFile,
+  getActiveChunkStagingStats,
+  MAX_ANONYMOUS_ALBUM_SIZE,
+  saveUploadedStream,
+  UPLOAD_DIR,
+} from '@/lib/storage';
+import { removeFiles } from '@/lib/purge';
 import { db, ensureDbInitialized } from '@/db';
 import { mediaAssets } from '@/db/schema';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -10,7 +17,6 @@ import { cookies } from 'next/headers';
 import { getCurrentUser, canModerate, getClientIp } from '@/lib/auth';
 import { getSiteSettings } from '@/lib/site-settings';
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { MAX_ANONYMOUS_ALBUM_SIZE } from '@/lib/storage';
 import {
   buildBlockedWarningMessage,
   checkPerceptualHashBlocked,
@@ -32,7 +38,7 @@ export async function POST(request: Request) {
     if (contentLength > 210 * 1024 * 1024) {
       return NextResponse.json({ error: 'Upload request exceeds the 200 MB file limit.' }, { status: 413 });
     }
-    const rateCheck = checkRateLimit(request, 'upload');
+    const rateCheck = await checkRateLimitAsync(request, 'upload');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
@@ -76,7 +82,8 @@ export async function POST(request: Request) {
         isNull(mediaAssets.albumId),
         isNull(mediaAssets.postId),
       ));
-      if (Number(currentTotal[0]?.bytes || 0) + contentLength > MAX_ANONYMOUS_ALBUM_SIZE) {
+      const staging = await getActiveChunkStagingStats(sessionHash);
+      if (Number(currentTotal[0]?.bytes || 0) + staging.totalBytes + contentLength > MAX_ANONYMOUS_ALBUM_SIZE) {
         return NextResponse.json({ error: 'Anonymous uploads are limited to 500 MB per album.' }, { status: 413 });
       }
     }
@@ -139,20 +146,28 @@ export async function POST(request: Request) {
     }
 
     // Deduplicate identical files within the current unattached upload batch
-    const duplicateExisting = (
-      await db
-        .select()
-        .from(mediaAssets)
-        .where(
-          and(
-            eq(mediaAssets.fileHash, saved.fileHash),
-            isNull(mediaAssets.albumId),
-            isNull(mediaAssets.postId),
-            user ? eq(mediaAssets.uploaderId, user.userId) : sessionHash ? eq(mediaAssets.uploadSessionHash, sessionHash) : undefined
-          )
-        )
-        .limit(1)
-    )[0];
+    const ownerCondition = user?.userId
+      ? eq(mediaAssets.uploaderId, user.userId)
+      : sessionHash
+      ? eq(mediaAssets.uploadSessionHash, sessionHash)
+      : null;
+
+    const duplicateExisting = ownerCondition
+      ? (
+          await db
+            .select()
+            .from(mediaAssets)
+            .where(
+              and(
+                eq(mediaAssets.fileHash, saved.fileHash),
+                isNull(mediaAssets.albumId),
+                isNull(mediaAssets.postId),
+                ownerCondition
+              )
+            )
+            .limit(1)
+        )[0]
+      : undefined;
 
     if (duplicateExisting) {
       await deleteUploadedFile(saved.filePath);
@@ -230,5 +245,67 @@ export async function POST(request: Request) {
       { error: err.message || 'File upload failed.' },
       { status: isSizeError ? 413 : 400 }
     );
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    const rateCheck = await checkRateLimitAsync(request, 'upload');
+    if (!rateCheck.success) {
+      return createRateLimitResponse(rateCheck);
+    }
+
+    await ensureDbInitialized();
+    const { searchParams } = new URL(request.url);
+    const assetId = searchParams.get('assetId')?.trim();
+    if (!assetId) {
+      return NextResponse.json({ error: 'assetId is required.' }, { status: 400 });
+    }
+
+    const user = await getCurrentUser();
+    const cookieStore = await cookies();
+    const uploadSession = cookieStore.get(UPLOAD_SESSION_COOKIE)?.value || null;
+    const sessionHash = uploadSession
+      ? crypto.createHash('sha256').update(uploadSession).digest('hex')
+      : null;
+
+    if (!user?.userId && !sessionHash) {
+      return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 });
+    }
+
+    const [asset] = await db
+      .select()
+      .from(mediaAssets)
+      .where(eq(mediaAssets.id, assetId))
+      .limit(1);
+
+    if (!asset) {
+      return NextResponse.json({ error: 'Asset not found.' }, { status: 404 });
+    }
+
+    if (asset.albumId !== null || asset.postId !== null) {
+      return NextResponse.json(
+        { error: 'Cannot delete an asset already attached to an album or post.' },
+        { status: 409 }
+      );
+    }
+
+    const ownsByUser = Boolean(user?.userId && asset.uploaderId === user.userId);
+    const ownsBySession = Boolean(sessionHash && asset.uploadSessionHash === sessionHash);
+    if (!ownsByUser && !ownsBySession) {
+      return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
+    }
+
+    const paths = [asset.filePath, asset.posterPath].filter(Boolean) as string[];
+    await db
+      .delete(mediaAssets)
+      .where(and(eq(mediaAssets.id, assetId), isNull(mediaAssets.albumId), isNull(mediaAssets.postId)));
+
+    await removeFiles(paths);
+
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    console.error('Upload delete error:', error);
+    return NextResponse.json({ error: 'Failed to delete unattached upload.' }, { status: 500 });
   }
 }

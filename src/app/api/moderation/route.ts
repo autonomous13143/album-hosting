@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { posts, albums, mediaAssets, albumItems, users, moderationLogs, dmcaTickets } from '@/db/schema';
-import { eq, or, desc, inArray, and, isNull, lte, ne, gte, sql } from 'drizzle-orm';
+import { eq, or, desc, inArray, and, isNull, lte, ne, gte, sql, count } from 'drizzle-orm';
 import { getCurrentUser, canModerate, isAdmin } from '@/lib/auth';
 import { invalidateCachePrefix } from '@/lib/cache';
 import { canViewRestrictedAlbum, getAlbumRestriction, getRestrictedMediaModeratorsMap } from '@/lib/album-restrictions';
-import { deleteUploadedFile } from '@/lib/storage';
+import { removeFiles } from '@/lib/purge';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import crypto from 'crypto';
 
 let lastDmcaPruneAt = 0;
@@ -32,6 +33,11 @@ function toModeratorTicket(ticket: typeof dmcaTickets.$inferSelect) {
 
 export async function GET(request: Request) {
   try {
+    const rateCheck = await checkRateLimitAsync(request, 'api');
+    if (!rateCheck.success) {
+      return createRateLimitResponse(rateCheck);
+    }
+
     await ensureDbInitialized();
     const user = await getCurrentUser();
 
@@ -162,57 +168,121 @@ export async function GET(request: Request) {
       .orderBy(desc(dmcaTickets.createdAt))
       .limit(50);
 
-    const dmcaList = await Promise.all(
-      rawDmcaList.map(async (t) => {
-        const safeTicket = toModeratorTicket(t);
-        if (!t.targetAlbumId) return { ...safeTicket, targetAlbum: null };
-        const matched = await db
-          .select({
-            id: albums.id,
-            title: albums.title,
-            slug: albums.slug,
-            type: albums.type,
-            status: albums.status,
-            visibility: albums.visibility,
-            pinHash: albums.pinHash,
-            viewCount: albums.viewCount,
-            authorUsername: users.username,
-          })
-          .from(albums)
-          .leftJoin(users, eq(albums.userId, users.id))
-          .where(eq(albums.id, t.targetAlbumId))
-          .limit(1);
-        if (matched.length === 0) return { ...safeTicket, targetAlbum: null };
-        const found = matched[0];
-        if (!isAdmin(user) && (found.visibility !== 'public' || Boolean(found.pinHash))) {
-          return { ...safeTicket, targetAlbum: null };
+    const dmcaAlbumIds = Array.from(
+      new Set(rawDmcaList.map((t) => t.targetAlbumId).filter((v): v is string => Boolean(v)))
+    );
+    const dmcaAlbumMap = new Map<
+      string,
+      {
+        id: string;
+        title: string;
+        slug: string;
+        type: string;
+        status: string;
+        visibility: string;
+        pinHash: string | null;
+        viewCount: number;
+        authorUsername: string | null;
+      }
+    >();
+    const visibleDmcaAlbumIds: string[] = [];
+
+    if (dmcaAlbumIds.length > 0) {
+      const matchedAlbums = await db
+        .select({
+          id: albums.id,
+          title: albums.title,
+          slug: albums.slug,
+          type: albums.type,
+          status: albums.status,
+          visibility: albums.visibility,
+          pinHash: albums.pinHash,
+          viewCount: albums.viewCount,
+          authorUsername: users.username,
+        })
+        .from(albums)
+        .leftJoin(users, eq(albums.userId, users.id))
+        .where(inArray(albums.id, dmcaAlbumIds));
+
+      for (const found of matchedAlbums) {
+        dmcaAlbumMap.set(found.id, found);
+        if (isAdmin(user) || (found.visibility === 'public' && !found.pinHash)) {
+          visibleDmcaAlbumIds.push(found.id);
         }
-        const albumMedia = await db
+      }
+    }
+
+    const dmcaMediaCountMap = new Map<string, number>();
+    const dmcaMediaListMap = new Map<
+      string,
+      Array<{ id: string; mediaType: string; filePath: string; posterPath: string | null }>
+    >();
+
+    if (visibleDmcaAlbumIds.length > 0) {
+      const [dmcaMediaCounts, dmcaMediaRows] = await Promise.all([
+        db
+          .select({
+            albumId: mediaAssets.albumId,
+            count: count(mediaAssets.id),
+          })
+          .from(mediaAssets)
+          .where(inArray(mediaAssets.albumId, visibleDmcaAlbumIds))
+          .groupBy(mediaAssets.albumId),
+        db
           .select({
             id: mediaAssets.id,
+            albumId: mediaAssets.albumId,
             mediaType: mediaAssets.mediaType,
             filePath: mediaAssets.filePath,
             posterPath: mediaAssets.posterPath,
           })
           .from(mediaAssets)
-          .where(eq(mediaAssets.albumId, t.targetAlbumId))
-          .limit(20);
-        return {
-          ...safeTicket,
-          targetAlbum: {
-            id: found.id,
-            title: found.title,
-            slug: found.slug,
-            type: found.type,
-            status: found.status,
-            viewCount: found.viewCount,
-            authorUsername: found.authorUsername || 'anonymous',
-            mediaCount: albumMedia.length,
-            media: albumMedia,
-          },
-        };
-      })
-    );
+          .where(inArray(mediaAssets.albumId, visibleDmcaAlbumIds)),
+      ]);
+
+      for (const row of dmcaMediaCounts) {
+        if (row.albumId) dmcaMediaCountMap.set(row.albumId, Number(row.count) || 0);
+      }
+
+      for (const m of dmcaMediaRows) {
+        if (!m.albumId) continue;
+        const list = dmcaMediaListMap.get(m.albumId) || [];
+        if (list.length < 20) {
+          list.push({
+            id: m.id,
+            mediaType: m.mediaType,
+            filePath: m.filePath,
+            posterPath: m.posterPath,
+          });
+          dmcaMediaListMap.set(m.albumId, list);
+        }
+      }
+    }
+
+    const dmcaList = rawDmcaList.map((t) => {
+      const safeTicket = toModeratorTicket(t);
+      if (!t.targetAlbumId) return { ...safeTicket, targetAlbum: null };
+      const found = dmcaAlbumMap.get(t.targetAlbumId);
+      if (!found) return { ...safeTicket, targetAlbum: null };
+      if (!isAdmin(user) && (found.visibility !== 'public' || Boolean(found.pinHash))) {
+        return { ...safeTicket, targetAlbum: null };
+      }
+      const albumMedia = dmcaMediaListMap.get(t.targetAlbumId) || [];
+      return {
+        ...safeTicket,
+        targetAlbum: {
+          id: found.id,
+          title: found.title,
+          slug: found.slug,
+          type: found.type,
+          status: found.status,
+          viewCount: found.viewCount,
+          authorUsername: found.authorUsername || 'anonymous',
+          mediaCount: dmcaMediaCountMap.get(t.targetAlbumId) ?? albumMedia.length,
+          media: albumMedia,
+        },
+      };
+    });
 
     // 3. Individually restricted media items (where album itself is still active/approved)
     const restrictedMediaRows = await db
@@ -369,6 +439,11 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const rateCheck = await checkRateLimitAsync(request, 'api');
+    if (!rateCheck.success) {
+      return createRateLimitResponse(rateCheck);
+    }
+
     await ensureDbInitialized();
     const user = await getCurrentUser();
 
@@ -450,14 +525,18 @@ export async function POST(request: Request) {
         }
       }
 
+      let filesToRemoveAfterDb: string[] = [];
       if (action === 'delete') {
         if (!isAdmin(user)) {
           return NextResponse.json({ error: 'Only Administrators can permanently delete media items.' }, { status: 403 });
         }
+        const pathSet = new Set<string>();
         for (const m of targetMedia) {
-          if (m.filePath) await deleteUploadedFile(m.filePath).catch(() => {});
-          if (m.posterPath) await deleteUploadedFile(m.posterPath).catch(() => {});
+          if (m.filePath) pathSet.add(m.filePath);
+          if (m.posterPath) pathSet.add(m.posterPath);
         }
+        filesToRemoveAfterDb = Array.from(pathSet);
+
         await db.delete(mediaAssets).where(inArray(mediaAssets.id, targetMedia.map((m) => m.id)));
         if (postIdsToUpdate.length > 0) {
           for (const pid of postIdsToUpdate) {
@@ -512,6 +591,10 @@ export async function POST(request: Request) {
         }))
       );
 
+      if (filesToRemoveAfterDb.length > 0) {
+        await removeFiles(filesToRemoveAfterDb);
+      }
+
       invalidateCachePrefix('albums:');
       invalidateCachePrefix('reels:');
       invalidateCachePrefix('uploads-acl:');
@@ -552,6 +635,9 @@ export async function POST(request: Request) {
           .where(eq(albums.id, entityId));
         invalidateCachePrefix('albums:');
         invalidateCachePrefix('reels:');
+        invalidateCachePrefix('uploads-acl:');
+        invalidateCachePrefix('recommended:');
+        invalidateCachePrefix('connected:');
 
         // Automatically cascade resolve any linked DMCA notices to 'completed'
         await db

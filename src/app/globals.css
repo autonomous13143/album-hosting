@@ -412,7 +412,7 @@ html.light .skeleton-shimmer {
 }
 
 /* ========================================================================= */
-/* BETA GLASSMORPHISM UI SYSTEM (Frost Drop, Sliding Controls, Jump Motion)  */
+/* GLASSMORPHISM UI SYSTEM (Frost Drop, Sliding Controls, Jump Motion)       */
 /* ========================================================================= */
 @keyframes frostDrop {
   0% {
@@ -437,7 +437,7 @@ html.light .skeleton-shimmer {
   animation: frostDrop 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-html.beta-glass body {
+body {
   background-image:
     radial-gradient(ellipse 85% 55% at 12% -10%, rgba(236, 72, 153, 0.19), transparent 60%),
     radial-gradient(ellipse 75% 50% at 88% 5%, rgba(139, 92, 246, 0.2), transparent 60%),
@@ -445,21 +445,21 @@ html.beta-glass body {
   background-attachment: fixed;
 }
 
-html.light.beta-glass body {
+html.light body {
   background-image:
     radial-gradient(ellipse 85% 55% at 12% -10%, rgba(236, 72, 153, 0.12), transparent 60%),
     radial-gradient(ellipse 75% 50% at 88% 5%, rgba(139, 92, 246, 0.12), transparent 60%),
     radial-gradient(ellipse 60% 45% at 50% 95%, rgba(56, 189, 248, 0.08), transparent 65%);
 }
 
-html.beta-glass:not(.light) [class*="bg-zinc-950"]:not([data-lightbox="true"] *),
-html.beta-glass:not(.light) [class*="bg-zinc-900"]:not([data-lightbox="true"] *):not(.aspect-\[3\/4\] *),
-html.beta-glass:not(.light) [class*="bg-[#121216]"]:not([data-lightbox="true"] *),
-html.beta-glass:not(.light) [class*="bg-[#0c0d14]"]:not([data-lightbox="true"] *),
-html.beta-glass:not(.light) [class*="bg-[#101015]"]:not([data-lightbox="true"] *),
-html.beta-glass:not(.light) [class*="bg-[#0d0d11]"]:not([data-lightbox="true"] *),
-html.beta-glass:not(.light) [class*="bg-[#0f1118]"]:not([data-lightbox="true"] *),
-html.beta-glass:not(.light) [class*="bg-[#18181d]"]:not([data-lightbox="true"] *) {
+html:not(.light) [class*="bg-zinc-950"]:not([data-lightbox="true"] *),
+html:not(.light) [class*="bg-zinc-900"]:not([data-lightbox="true"] *):not(.aspect-\[3\/4\] *),
+html:not(.light) [class*="bg-[#121216]"]:not([data-lightbox="true"] *),
+html:not(.light) [class*="bg-[#0c0d14]"]:not([data-lightbox="true"] *),
+html:not(.light) [class*="bg-[#101015]"]:not([data-lightbox="true"] *),
+html:not(.light) [class*="bg-[#0d0d11]"]:not([data-lightbox="true"] *),
+html:not(.light) [class*="bg-[#0f1118]"]:not([data-lightbox="true"] *),
+html:not(.light) [class*="bg-[#18181d]"]:not([data-lightbox="true"] *) {
   background-color: rgba(18, 19, 28, 0.56) !important;
   backdrop-filter: blur(22px) saturate(175%);
   -webkit-backdrop-filter: blur(22px) saturate(175%);
@@ -469,19 +469,19 @@ html.beta-glass:not(.light) [class*="bg-[#18181d]"]:not([data-lightbox="true"] *
     inset 0 1px 0 rgba(255, 255, 255, 0.09);
 }
 
-html.beta-glass:not(.light) :where(input, select, textarea):not([data-lightbox="true"] *) {
+html:not(.light) :where(input, select, textarea):not([data-lightbox="true"] *) {
   background-color: rgba(15, 16, 24, 0.65) !important;
   backdrop-filter: blur(16px) saturate(160%);
   -webkit-backdrop-filter: blur(16px) saturate(160%);
   border-color: rgba(255, 255, 255, 0.14) !important;
 }
 
-html.light.beta-glass [class*="bg-zinc-950"]:not([data-lightbox="true"] *),
-html.light.beta-glass [class*="bg-zinc-900"]:not([data-lightbox="true"] *):not(.aspect-\[3\/4\] *),
-html.light.beta-glass [class*="bg-[#121216]"]:not([data-lightbox="true"] *),
-html.light.beta-glass [class*="bg-[#0c0d14]"]:not([data-lightbox="true"] *),
-html.light.beta-glass [class*="bg-[#101015]"]:not([data-lightbox="true"] *),
-html.light.beta-glass [class*="bg-[#18181d]"]:not([data-lightbox="true"] *) {
+html.light [class*="bg-zinc-950"]:not([data-lightbox="true"] *),
+html.light [class*="bg-zinc-900"]:not([data-lightbox="true"] *):not(.aspect-\[3\/4\] *),
+html.light [class*="bg-[#121216]"]:not([data-lightbox="true"] *),
+html.light [class*="bg-[#0c0d14]"]:not([data-lightbox="true"] *),
+html.light [class*="bg-[#101015]"]:not([data-lightbox="true"] *),
+html.light [class*="bg-[#18181d]"]:not([data-lightbox="true"] *) {
   background-color: rgba(255, 255, 255, 0.68) !important;
   backdrop-filter: blur(22px) saturate(175%);
   -webkit-backdrop-filter: blur(22px) saturate(175%);

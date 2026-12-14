@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { albums, mediaAssets } from '@/db/schema';
-import { eq, or, sql, desc, and, isNull } from 'drizzle-orm';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { eq, or, sql, desc, and, isNull, like } from 'drizzle-orm';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
+import { parseAlbumIdentifier } from '@/lib/seo';
 
 /**
  * Validates and looks up an album on our platform to be linked as a "Connected Album".
@@ -10,7 +11,7 @@ import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
  */
 export async function GET(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'api');
+    const rateCheck = await checkRateLimitAsync(request, 'api');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
@@ -57,7 +58,19 @@ export async function GET(request: Request) {
       );
     }
 
-    // 2. Query Database for matching album by ID or Slug
+    // 2. Query Database for matching album by ID, --shortId prefix, or Slug
+    const parsed = parseAlbumIdentifier(candidateIdentifier);
+    const idOrSlugFilters = [
+      eq(albums.slug, parsed.raw),
+      eq(albums.id, parsed.raw),
+    ];
+    if (parsed.idPrefix) {
+      idOrSlugFilters.push(like(albums.id, `${parsed.idPrefix}%`));
+    }
+    if (parsed.slugPart) {
+      idOrSlugFilters.push(eq(albums.slug, parsed.slugPart));
+    }
+
     const matchingAlbums = await db
       .select({
         id: albums.id,
@@ -75,10 +88,7 @@ export async function GET(request: Request) {
           isNull(albums.pinHash),
           eq(albums.visibility, 'public'),
           eq(albums.status, 'approved'),
-          or(
-            eq(albums.slug, candidateIdentifier),
-            eq(albums.id, candidateIdentifier)
-          )
+          or(...idOrSlugFilters)
         )
       )
       .limit(1);
@@ -97,9 +107,9 @@ export async function GET(request: Request) {
       .select({ count: sql<number>`count(*)` })
       .from(mediaAssets)
       .where(eq(mediaAssets.albumId, album.id));
-    const mediaCount = mediaCountResult[0]?.count || 0;
+    const mediaCount = Number(mediaCountResult[0]?.count || 0);
 
-    let coverUrl = '/default-cover.jpg';
+    let coverUrl: string | null = null;
     const firstMedia = await db
       .select()
       .from(mediaAssets)
@@ -108,7 +118,7 @@ export async function GET(request: Request) {
       .limit(1);
 
     if (firstMedia.length > 0) {
-      coverUrl = firstMedia[0].posterPath || (firstMedia[0].mediaType === 'image' ? firstMedia[0].filePath : '/default-cover.jpg');
+      coverUrl = firstMedia[0].posterPath || (firstMedia[0].mediaType === 'image' ? firstMedia[0].filePath : null);
     }
 
     return NextResponse.json({

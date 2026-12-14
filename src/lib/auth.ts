@@ -183,10 +183,16 @@ export function canBypassPrivatePin(user: SessionPayload | null): boolean {
 }
 
 /**
- * Enforces minimum 6-digit PIN requirement for private albums.
+ * Enforces 4-12 digit numeric PIN requirement for private albums.
  */
 export function isValidPrivatePin(pin: string): boolean {
-  return /^\d{6,}$/.test(pin.trim());
+  if (typeof pin !== 'string') return false;
+  return /^\d{4,12}$/.test(pin);
+}
+
+export function getPinActorKey(request: Request, user: { userId: string } | null): string {
+  if (user?.userId) return `user:${user.userId}`;
+  return `ip:${getClientIp(request)}`;
 }
 
 export const ANONYMOUS_USER_ID = 'anonymous-system-user';

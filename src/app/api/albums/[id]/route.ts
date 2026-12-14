@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { albums, albumItems, posts, mediaAssets, users, likes, savedAlbums } from '@/db/schema';
-import { eq, inArray, and, desc, sql, like } from 'drizzle-orm';
+import { eq, inArray, and, desc, sql, like, isNull, or, gt } from 'drizzle-orm';
 import {
   getCurrentUser,
   canManageContent,
@@ -9,70 +9,131 @@ import {
   isAdmin,
   canBypassPrivatePin,
   verifyPassword,
+  hashPassword,
+  isValidPrivatePin,
+  getPinActorKey,
+  hasAlbumAccessCookie,
   setAlbumAccessCookie,
   getClientIp,
 } from '@/lib/auth';
 import crypto from 'crypto';
-import { checkRateLimit, createRateLimitResponse, isPinLocked, recordPinFailure, pinLockedResponse } from '@/lib/ratelimit';
+import {
+  checkRateLimitAsync,
+  createRateLimitResponse,
+  getPinLockoutStatus,
+  recordPinFailure,
+  clearPinLockout,
+} from '@/lib/ratelimit';
 import { collectAlbumFiles, collectMediaFiles, removeFiles } from '@/lib/purge';
 import { canViewRestrictedAlbum, getAlbumRestriction, getRestrictedMediaModeratorsMap } from '@/lib/album-restrictions';
 import { recordAlbumViewBuffered, getPendingViewCount } from '@/lib/view-buffer';
 import { getCached, setCached, invalidateCachePrefix } from '@/lib/cache';
 import { parseAlbumIdentifier } from '@/lib/seo';
+import { computePinAttemptsRemaining, createPinLockedJsonResponse } from '@/lib/album-server';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
 }
 
+type ConnectedAlbumSummary = {
+  id: string;
+  title: string;
+  slug: string;
+  type: string;
+  coverUrl: string | null;
+  mediaCount: number;
+};
+
 async function getCachedConnectedAlbums(albumId: string, connectedAlbumIdsRaw: string) {
   const cacheKey = `connected:${albumId}:${connectedAlbumIdsRaw}`;
-  const cached = getCached<Array<{ id: string; title: string; slug: string; type: string; coverUrl: string; mediaCount: number }>>(cacheKey);
+  const cached = getCached<ConnectedAlbumSummary[]>(cacheKey);
   if (cached) return cached;
 
-  let connectedAlbumsList: Array<{ id: string; title: string; slug: string; type: string; coverUrl: string; mediaCount: number }> = [];
+  let connectedAlbumsList: ConnectedAlbumSummary[] = [];
   try {
     const rawIds: string[] = JSON.parse(connectedAlbumIdsRaw);
-    if (Array.isArray(rawIds) && rawIds.length > 0) {
+    const cleanIds = Array.isArray(rawIds)
+      ? Array.from(new Set(rawIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)))
+      : [];
+    if (cleanIds.length > 0) {
+      const now = new Date();
       const matched = await db
         .select({
           id: albums.id,
           title: albums.title,
           slug: albums.slug,
           type: albums.type,
+          coverMediaId: albums.coverMediaId,
         })
         .from(albums)
-        .where(and(inArray(albums.id, rawIds), eq(albums.status, 'approved'), eq(albums.visibility, 'public')));
+        .where(
+          and(
+            inArray(albums.id, cleanIds),
+            isNull(albums.deletedAt),
+            isNull(albums.pinHash),
+            eq(albums.status, 'approved'),
+            eq(albums.visibility, 'public'),
+            or(isNull(albums.autoDeleteAt), gt(albums.autoDeleteAt, now))
+          )
+        );
 
-      connectedAlbumsList = await Promise.all(
-        matched.map(async (c) => {
-          const cover = await db
+      if (matched.length > 0) {
+        const matchedIds = matched.map((m) => m.id);
+        const [countRows, assetRows] = await Promise.all([
+          db
             .select({
+              albumId: mediaAssets.albumId,
+              count: sql<number>`count(*)`,
+            })
+            .from(mediaAssets)
+            .innerJoin(posts, eq(mediaAssets.postId, posts.id))
+            .where(and(inArray(mediaAssets.albumId, matchedIds), sql`${posts.status} NOT IN ('restricted', 'rejected')`))
+            .groupBy(mediaAssets.albumId),
+          db
+            .select({
+              id: mediaAssets.id,
+              albumId: mediaAssets.albumId,
               posterPath: mediaAssets.posterPath,
               mediaType: mediaAssets.mediaType,
               filePath: mediaAssets.filePath,
             })
             .from(mediaAssets)
             .innerJoin(posts, eq(mediaAssets.postId, posts.id))
-            .where(and(eq(mediaAssets.albumId, c.id), sql`${posts.status} NOT IN ('restricted', 'rejected')`))
-            .orderBy(desc(mediaAssets.createdAt))
-            .limit(1);
+            .where(and(inArray(mediaAssets.albumId, matchedIds), sql`${posts.status} NOT IN ('restricted', 'rejected')`))
+            .orderBy(desc(mediaAssets.createdAt)),
+        ]);
 
-          const countResult = await db
-            .select({ count: sql<number>`count(*)` })
-            .from(mediaAssets)
-            .innerJoin(posts, eq(mediaAssets.postId, posts.id))
-            .where(and(eq(mediaAssets.albumId, c.id), sql`${posts.status} NOT IN ('restricted', 'rejected')`));
+        const countMap = new Map<string, number>();
+        for (const row of countRows) {
+          if (row.albumId) countMap.set(row.albumId, Number(row.count || 0));
+        }
 
+        const assetsByAlbum = new Map<string, typeof assetRows>();
+        for (const asset of assetRows) {
+          if (!asset.albumId) continue;
+          const list = assetsByAlbum.get(asset.albumId) || [];
+          list.push(asset);
+          assetsByAlbum.set(asset.albumId, list);
+        }
+
+        connectedAlbumsList = matched.map((c) => {
+          const list = assetsByAlbum.get(c.id) || [];
+          const preferred = c.coverMediaId ? list.find((m) => m.id === c.coverMediaId) : undefined;
+          const visual = list.find((m) => Boolean(m.posterPath) || m.mediaType === 'image');
+          const cover = preferred || visual || list[0];
+          const coverUrl = cover
+            ? cover.posterPath || (cover.mediaType === 'image' ? cover.filePath : null)
+            : null;
           return {
             id: c.id,
             title: c.title,
             slug: c.slug,
             type: c.type,
-            mediaCount: countResult[0]?.count || 0,
-            coverUrl: cover[0]?.posterPath || (cover[0]?.mediaType === 'image' ? cover[0].filePath : '/default-cover.jpg'),
+            mediaCount: countMap.get(c.id) || 0,
+            coverUrl,
           };
-        })
-      );
+        });
+      }
     }
     setCached(cacheKey, connectedAlbumsList, 30_000);
   } catch {
@@ -83,7 +144,7 @@ async function getCachedConnectedAlbums(albumId: string, connectedAlbumIdsRaw: s
 
 export async function GET(request: Request, { params }: RouteParams) {
   try {
-    const rateCheck = checkRateLimit(request, 'api');
+    const rateCheck = await checkRateLimitAsync(request, 'api');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
@@ -161,9 +222,9 @@ export async function GET(request: Request, { params }: RouteParams) {
     const now = new Date();
     const isOwner = !!user && user.userId === album.userId;
 
-    // Unlisted albums (the site's private albums) are only visible to their
-    // owner and admins, including when someone opens a direct URL.
-    if (album.visibility !== 'public' && !isOwner && !isAdmin(user)) {
+    // Unlisted non-PIN albums are only visible to their owner and admins.
+    // Unlisted PIN-protected albums remain reachable for PIN verification / access cookie checks.
+    if (album.visibility !== 'public' && !album.pinHash && !isOwner && !isAdmin(user)) {
       return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
     }
 
@@ -189,19 +250,29 @@ export async function GET(request: Request, { params }: RouteParams) {
       }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
 
-    // 1. Check 24-hour Auto-Delete self-destruct
+    // 1. Check timed Auto-Delete expiration -> move to Recycle Bin
     if (album.autoDeleteAt && album.autoDeleteAt <= now) {
-      try {
-        const expiredFiles = await collectAlbumFiles(id);
-        await db.delete(albums).where(eq(albums.id, id));
-        await removeFiles(expiredFiles);
-      } catch {
-        // safe fallback
+      if (!album.deletedAt) {
+        try {
+          await db
+            .update(albums)
+            .set({ deletedAt: now, deletedBy: 'auto-delete', updatedAt: now })
+            .where(eq(albums.id, id));
+          invalidateCachePrefix('albums:');
+          invalidateCachePrefix('reels:');
+          invalidateCachePrefix('uploads-acl:');
+          invalidateCachePrefix('recommended:');
+          invalidateCachePrefix('connected:');
+        } catch {
+          // safe fallback
+        }
       }
-      return NextResponse.json(
-        { error: 'This album was configured for 24-hour self-destruct and has expired.' },
-        { status: 404 }
-      );
+      if (!isAdmin(user)) {
+        return NextResponse.json(
+          { error: 'This album was configured for timed auto-delete and has expired.' },
+          { status: 404 }
+        );
+      }
     }
 
     // 2. Check 2-minute staging buffer
@@ -210,13 +281,17 @@ export async function GET(request: Request, { params }: RouteParams) {
         // Staging buffer finished, promote to approved
         await db
           .update(albums)
-          .set({ status: 'approved' })
+          .set({ status: 'approved', updatedAt: now })
           .where(eq(albums.id, id));
         const stagedItems = await db.select({ postId: albumItems.postId }).from(albumItems).where(eq(albumItems.albumId, id));
         const stagedPostIds = stagedItems.map((item) => item.postId);
         if (stagedPostIds.length > 0) {
-          await db.update(posts).set({ status: 'approved' }).where(inArray(posts.id, stagedPostIds));
+          await db.update(posts).set({ status: 'approved', updatedAt: now }).where(inArray(posts.id, stagedPostIds));
         }
+        invalidateCachePrefix('albums:');
+        invalidateCachePrefix('reels:');
+        invalidateCachePrefix('uploads-acl:');
+        invalidateCachePrefix('recommended:');
         album.status = 'approved';
       } else {
         const isAuthor = user && user.userId === album.userId;
@@ -249,47 +324,62 @@ export async function GET(request: Request, { params }: RouteParams) {
       if (adminCanBypass || isOwner) {
         adminBypassed = adminCanBypass;
       } else {
-        if (!pin) {
-          return NextResponse.json(
-            {
-              isProtected: true,
-              album: {
-                id: album.id,
-                title: album.title,
-                createdAt: album.createdAt,
-                author: album.author,
-              },
-              error: 'A 6-digit PIN is required to view this private album.',
-            },
-            { status: 403 }
-          );
-        }
+        const actorKey = getPinActorKey(request, user);
+        const albumPreview = {
+          id: album.id,
+          title: album.title,
+          createdAt: album.createdAt,
+          author: album.author,
+        };
 
-        if (isPinLocked(request, id)) return pinLockedResponse();
-        const pinMatch = await verifyPassword(pin.trim(), album.pinHash!);
-        if (!pinMatch) {
-          recordPinFailure(request, id);
-          return NextResponse.json(
-            {
-              isProtected: true,
-              album: {
-                id: album.id,
-                title: album.title,
-                createdAt: album.createdAt,
-                author: album.author,
+        if (!pin) {
+          const hasCookie = await hasAlbumAccessCookie(id);
+          if (!hasCookie) {
+            const lockout = await getPinLockoutStatus(id, actorKey);
+            if (lockout.locked) {
+              return createPinLockedJsonResponse(lockout, albumPreview);
+            }
+            return NextResponse.json(
+              {
+                isProtected: true,
+                album: albumPreview,
+                error: 'A 4–12 digit PIN is required to view this private album.',
               },
-              error: 'Incorrect PIN. Access denied.',
-            },
-            { status: 403 }
-          );
+              { status: 403 }
+            );
+          }
+        } else {
+          const lockout = await getPinLockoutStatus(id, actorKey);
+          if (lockout.locked) {
+            return createPinLockedJsonResponse(lockout, albumPreview);
+          }
+          const pinMatch = await verifyPassword(pin.trim(), album.pinHash!);
+          if (!pinMatch) {
+            const status = await recordPinFailure(id, actorKey);
+            if (status.locked) {
+              return createPinLockedJsonResponse(status, albumPreview);
+            }
+            const attemptsRemaining =
+              status.attemptsRemaining ?? computePinAttemptsRemaining(status.failures);
+            return NextResponse.json(
+              {
+                isProtected: true,
+                attemptsRemaining,
+                album: albumPreview,
+                error: `Incorrect PIN. ${attemptsRemaining} attempt${attemptsRemaining === 1 ? '' : 's'} remaining before temporary lock.`,
+              },
+              { status: 403 }
+            );
+          }
+          await clearPinLockout(id, actorKey);
+          await setAlbumAccessCookie(id);
         }
-        await setAlbumAccessCookie(id);
       }
     }
 
     // 30-Minute Debounced View Count Tracking (Batched in memory, flushed every 10s)
-    const bufferedNewView = recordAlbumViewBuffered(id, request, user?.userId);
-    const effectiveViewCount = album.viewCount + getPendingViewCount(id) + (bufferedNewView ? 0 : 0);
+    recordAlbumViewBuffered(id, request, user?.userId);
+    const effectiveViewCount = album.viewCount + getPendingViewCount(id);
 
     const dbItems = await db
       .select({
@@ -366,7 +456,7 @@ export async function GET(request: Request, { params }: RouteParams) {
       }
     }
 
-    let connectedAlbumsList: Array<{ id: string; title: string; slug: string; type: string; coverUrl: string; mediaCount: number }> = [];
+    let connectedAlbumsList: ConnectedAlbumSummary[] = [];
     if (album.connectedAlbumIds) {
       connectedAlbumsList = await getCachedConnectedAlbums(id, album.connectedAlbumIds);
     }
@@ -454,6 +544,7 @@ export async function DELETE(request: Request, { params }: RouteParams) {
       invalidateCachePrefix('reels:');
       invalidateCachePrefix('uploads-acl:');
       invalidateCachePrefix('recommended:');
+      invalidateCachePrefix('connected:');
       return NextResponse.json({ success: true, message: 'Album permanently deleted.' });
     }
 
@@ -465,6 +556,7 @@ export async function DELETE(request: Request, { params }: RouteParams) {
     invalidateCachePrefix('reels:');
     invalidateCachePrefix('uploads-acl:');
     invalidateCachePrefix('recommended:');
+    invalidateCachePrefix('connected:');
     return NextResponse.json({ success: true, message: 'Album moved to Recycle Bin.' });
   } catch (error) {
     console.error('Delete album error:', error);
@@ -542,15 +634,13 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       if (body.status && ['draft', 'staging', 'pending_review', 'approved', 'restricted', 'rejected'].includes(body.status)) {
         updates.status = body.status;
       }
-      if (body.type && ['pics_only', 'vids_only', 'combined'].includes(body.type)) {
-        updates.type = body.type;
-      }
       if (body.rating && ['sfw', 'nsfw'].includes(body.rating)) {
         updates.rating = body.rating;
       }
       if (body.restore === true) {
         updates.deletedAt = null;
         updates.deletedBy = null;
+        updates.autoDeleteAt = null;
       }
     }
 
@@ -571,17 +661,24 @@ export async function PATCH(request: Request, { params }: RouteParams) {
         updates.pinHash = null;
       } else {
         const pinStr = String(body.pin).trim();
-        if (!/^\d{6,}$/.test(pinStr)) {
-          return NextResponse.json({ error: 'PIN must be at least 6 digits.' }, { status: 400 });
+        if (!isValidPrivatePin(pinStr)) {
+          return NextResponse.json({ error: 'PIN must be 4 to 12 numeric digits.' }, { status: 400 });
         }
-        const { hashPassword } = await import('@/lib/auth');
         updates.pinHash = await hashPassword(pinStr);
       }
     }
 
     if (body.autoDelete !== undefined) {
       if (body.autoDelete === true || body.autoDelete === 24) {
-        updates.autoDeleteAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+        const hasMinutes =
+          body.autoDeleteMinutes !== undefined &&
+          body.autoDeleteMinutes !== null &&
+          String(body.autoDeleteMinutes).trim() !== '' &&
+          Number.isFinite(Number(body.autoDeleteMinutes));
+        const clampedMins = hasMinutes
+          ? Math.min(1440, Math.max(5, Math.round(Number(body.autoDeleteMinutes))))
+          : 1440;
+        updates.autoDeleteAt = new Date(Date.now() + clampedMins * 60 * 1000);
       } else {
         updates.autoDeleteAt = null;
       }
@@ -607,11 +704,14 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       const ownedIds = ownedItems.map((item) => item.id);
       const mediaFiles = await collectMediaFiles(ownedIds);
       if (ownedIds.length > 0) {
+        if (album.coverMediaId && ownedIds.includes(album.coverMediaId)) {
+          updates.coverMediaId = null;
+        }
         await db.delete(mediaAssets).where(and(eq(mediaAssets.albumId, id), inArray(mediaAssets.id, ownedIds)));
         await removeFiles(mediaFiles);
         for (const postId of new Set(ownedItems.map((item) => item.postId).filter((value): value is string => Boolean(value)))) {
           const remaining = await db.select({ count: sql<number>`count(*)` }).from(mediaAssets).where(eq(mediaAssets.postId, postId));
-          if ((remaining[0]?.count || 0) === 0) {
+          if (Number(remaining[0]?.count || 0) === 0) {
             await db.delete(albumItems).where(eq(albumItems.postId, postId));
             await db.delete(posts).where(eq(posts.id, postId));
           }
@@ -624,6 +724,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
     invalidateCachePrefix('reels:');
     invalidateCachePrefix('uploads-acl:');
     invalidateCachePrefix('recommended:');
+    invalidateCachePrefix('connected:');
 
     return NextResponse.json({ success: true, message: 'Album updated successfully.' });
   } catch (error) {

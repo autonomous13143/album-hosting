@@ -10,7 +10,7 @@ import {
   checkExternalUrlBlocked,
   recordUploadStrike,
 } from '@/lib/fingerprint';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { getSiteSettings } from '@/lib/site-settings';
 import { isAllowedImageHost, parseExternalMediaInput } from '@/lib/external-media';
 import { saveThumbnailFromBuffer } from '@/lib/storage';
@@ -117,7 +117,7 @@ async function fetchEpornerApiThumbUrl(videoId: string): Promise<string | null> 
 
 export async function POST(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'upload');
+    const rateCheck = await checkRateLimitAsync(request, 'upload');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
@@ -134,7 +134,12 @@ export async function POST(request: Request) {
       }
     }
 
-    const body = await request.json();
+    let body: Record<string, unknown>;
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON payload.' }, { status: 400 });
+    }
     const rawInput = typeof body.url === 'string' ? body.url.trim() : '';
     const mode = body.mode === 'embed' || body.mode === 'external_image' ? body.mode : 'auto';
     const posterAssetId = typeof body.posterAssetId === 'string' ? body.posterAssetId.trim() : null;

@@ -1,8 +1,9 @@
-import { inArray, or } from 'drizzle-orm';
-import { db } from '@/db';
-import { albums, albumItems, mediaAssets, posts } from '@/db/schema';
-import { eq } from 'drizzle-orm';
+import path from 'path';
+import { eq, inArray, or } from 'drizzle-orm';
+import { db, ensureDbInitialized } from '@/db';
+import { albums, albumItems, mediaAssets, posts, siteAnnouncements, users } from '@/db/schema';
 import { deleteUploadedFile } from '@/lib/storage';
+import { deleteObjectFromR2, isR2Enabled } from '@/lib/r2';
 
 /**
  * Deleting DB rows never removes files on disk. Pattern at every delete site:
@@ -58,6 +59,83 @@ export async function collectUserFiles(userId: string): Promise<string[]> {
   return toPaths(rows);
 }
 
-export async function removeFiles(paths: string[]): Promise<void> {
-  await Promise.all(paths.map((p) => deleteUploadedFile(p)));
+export async function removeFiles(
+  paths: string[],
+  options?: { skipRefCheck?: boolean }
+): Promise<void> {
+  const uniquePaths = Array.from(new Set(paths.map((p) => p?.trim()).filter(Boolean) as string[]));
+  if (uniquePaths.length === 0) return;
+
+  let toDelete = uniquePaths;
+
+  if (!options?.skipRefCheck) {
+    await ensureDbInitialized();
+
+    const lookupCandidates = new Set<string>();
+    for (const p of uniquePaths) {
+      lookupCandidates.add(p);
+      if (!p.startsWith('http://') && !p.startsWith('https://')) {
+        lookupCandidates.add(`/uploads/${path.basename(p)}`);
+      }
+    }
+    const candidates = Array.from(lookupCandidates);
+
+    const activeRefs = new Set<string>();
+
+    const referencedAssets = await db
+      .select({ filePath: mediaAssets.filePath, posterPath: mediaAssets.posterPath })
+      .from(mediaAssets)
+      .where(or(inArray(mediaAssets.filePath, candidates), inArray(mediaAssets.posterPath, candidates)));
+
+    for (const row of referencedAssets) {
+      if (row.filePath) activeRefs.add(row.filePath);
+      if (row.posterPath) activeRefs.add(row.posterPath);
+    }
+
+    const referencedAvatars = await db
+      .select({ avatarUrl: users.avatarUrl })
+      .from(users)
+      .where(inArray(users.avatarUrl, candidates));
+
+    for (const row of referencedAvatars) {
+      if (row.avatarUrl) activeRefs.add(row.avatarUrl);
+    }
+
+    const announcements = await db
+      .select({ imageUrls: siteAnnouncements.imageUrls })
+      .from(siteAnnouncements);
+
+    for (const row of announcements) {
+      if (!row.imageUrls) continue;
+      try {
+        const parsed = JSON.parse(row.imageUrls) as unknown;
+        if (Array.isArray(parsed)) {
+          for (const url of parsed) {
+            if (typeof url === 'string') activeRefs.add(url);
+          }
+        }
+      } catch {
+        if (typeof row.imageUrls === 'string') activeRefs.add(row.imageUrls);
+      }
+    }
+
+    toDelete = uniquePaths.filter((p) => {
+      if (activeRefs.has(p)) return false;
+      if (!p.startsWith('http://') && !p.startsWith('https://')) {
+        const canonical = `/uploads/${path.basename(p)}`;
+        if (activeRefs.has(canonical)) return false;
+      }
+      return true;
+    });
+  }
+
+  const r2Active = isR2Enabled();
+  await Promise.all(
+    toDelete.map(async (p) => {
+      await deleteUploadedFile(p);
+      if (r2Active && (p.startsWith('http://') || p.startsWith('https://') || p.startsWith('/uploads/'))) {
+        await deleteObjectFromR2(p);
+      }
+    })
+  );
 }

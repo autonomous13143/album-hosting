@@ -35,21 +35,19 @@ export async function GET(request: Request) {
     }
     const now = new Date();
 
-    // 1. Gather current album's tags/type/author + user's liked/saved history tags
+    // 1. Gather current album's tags/author + user's liked/saved history tags
     let currentTags: string[] = [];
-    let currentType: string | null = null;
     let currentAuthorId: string | null = null;
     if (currentAlbumId) {
       const cur = (
         await db
-          .select({ tags: albums.tags, type: albums.type, userId: albums.userId })
+          .select({ tags: albums.tags, userId: albums.userId })
           .from(albums)
-          .where(eq(albums.id, currentAlbumId))
+          .where(and(eq(albums.id, currentAlbumId), isNull(albums.deletedAt)))
           .limit(1)
       )[0];
       if (cur) {
         currentTags = parseTagList(cur.tags);
-        currentType = cur.type;
         currentAuthorId = cur.userId;
       }
     }
@@ -60,13 +58,13 @@ export async function GET(request: Request) {
         .select({ tags: albums.tags })
         .from(likes)
         .innerJoin(albums, eq(likes.albumId, albums.id))
-        .where(eq(likes.userId, user.userId))
+        .where(and(eq(likes.userId, user.userId), isNull(albums.deletedAt)))
         .limit(20);
       const savedRows = await db
         .select({ tags: albums.tags })
         .from(savedAlbums)
         .innerJoin(albums, eq(savedAlbums.albumId, albums.id))
-        .where(eq(savedAlbums.userId, user.userId))
+        .where(and(eq(savedAlbums.userId, user.userId), isNull(albums.deletedAt)))
         .limit(20);
       for (const row of [...likedAlbums, ...savedRows]) {
         for (const t of parseTagList(row.tags)) userHistoryTags.add(t);
@@ -123,7 +121,6 @@ export async function GET(request: Request) {
         if (currentTagSet.has(tag)) score += 6;
         if (userHistoryTags.has(tag)) score += 4;
       }
-      if (currentType && a.type === currentType) score += 2;
       if (currentAuthorId && a.author.id === currentAuthorId) score += 1.5;
       score += Math.log10((a.viewCount || 0) + 1) + (a.likeCount || 0) * 0.4;
       return { album: a, parsedTags: aTags, score };

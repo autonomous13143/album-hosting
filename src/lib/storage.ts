@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { spawn } from 'child_process';
 import { Readable, Transform } from 'stream';
 import { pipeline } from 'stream/promises';
+import sharp from 'sharp';
 
 export const ALLOWED_IMAGE_TYPES = [
   'image/jpeg',
@@ -23,6 +24,9 @@ export const ALLOWED_VIDEO_TYPES = [
 // Strict size limits as specified by user: 5 MB for images, 200 MB for videos
 export const MAX_IMAGE_SIZE = 5 * 1024 * 1024; // 5 MB
 export const MAX_VIDEO_SIZE = 200 * 1024 * 1024; // 200 MB
+export const CHUNK_SIZE = 2 * 1024 * 1024; // 2 MB
+export const MAX_CHUNK_BODY_SIZE = Math.floor(2.5 * 1024 * 1024); // 2.5 MB
+export const MAX_ACTIVE_CHUNK_SESSIONS_ANON = 10;
 
 // Anonymous guest quota and album limits:
 export const MAX_ANONYMOUS_UPLOADS_PER_DAY = 5; // 4 to 5 uploads per 24 hours
@@ -105,12 +109,139 @@ async function createCoverFrame(inputPath: string, outputPath: string, mediaType
 
 // Stored outside /public so files are never served statically; they are served by src/app/uploads/[file]/route.ts.
 // Set UPLOAD_DIR to an absolute path on a persistent volume in production.
-export const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads');
+export const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads'));
 
 export function ensureUploadDirExists() {
   if (!fs.existsSync(UPLOAD_DIR)) {
     fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   }
+}
+
+export function getChunksRootDir(): string {
+  return path.join(UPLOAD_DIR, '.chunks');
+}
+
+export function isValidUploadId(uploadId: string): boolean {
+  return /^[a-f0-9]{16,64}$/i.test(uploadId);
+}
+
+export function getChunkSessionDir(uploadId: string): string {
+  if (!isValidUploadId(uploadId)) {
+    throw new Error('Invalid uploadId format.');
+  }
+  const root = path.resolve(getChunksRootDir());
+  const target = path.resolve(root, uploadId);
+  if (!target.startsWith(root + path.sep)) {
+    throw new Error('Invalid chunk session path.');
+  }
+  return target;
+}
+
+function getUploadHmacSecret(): string {
+  if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
+    throw new Error('JWT_SECRET environment variable is required in production.');
+  }
+  return process.env.JWT_SECRET || 'dev_only_insecure_jwt_secret_do_not_use_in_production';
+}
+
+export function signUploadToken(uploadId: string, ownerKey: string): string {
+  return crypto
+    .createHmac('sha256', getUploadHmacSecret())
+    .update(`${uploadId}:${ownerKey}`)
+    .digest('hex');
+}
+
+export function verifyUploadToken(token: string, uploadId: string, ownerKey: string): boolean {
+  if (!token || !/^[a-f0-9]{64}$/i.test(token)) return false;
+  const expected = signUploadToken(uploadId, ownerKey);
+  const a = Buffer.from(token.toLowerCase(), 'utf8');
+  const b = Buffer.from(expected.toLowerCase(), 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export interface ChunkSessionMeta {
+  uploadId: string;
+  ownerKey: string;
+  uploaderId: string | null;
+  sessionHash: string | null;
+  fileName: string;
+  mimeType: string;
+  mediaType: 'image' | 'video';
+  fileSize: number;
+  chunkSize: number;
+  totalChunks: number;
+  fingerprint: string;
+  sha256: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export async function getActiveChunkStagingStats(
+  sessionHash: string,
+  excludeUploadId?: string
+): Promise<{ totalBytes: number; sessionCount: number }> {
+  const chunksRoot = getChunksRootDir();
+  if (!fs.existsSync(chunksRoot)) return { totalBytes: 0, sessionCount: 0 };
+
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(chunksRoot, { withFileTypes: true });
+  } catch {
+    return { totalBytes: 0, sessionCount: 0 };
+  }
+
+  let totalBytes = 0;
+  let sessionCount = 0;
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === excludeUploadId) continue;
+    const metaPath = path.join(chunksRoot, entry.name, 'meta.json');
+    try {
+      const raw = await fs.promises.readFile(metaPath, 'utf8');
+      const meta = JSON.parse(raw) as Partial<ChunkSessionMeta>;
+      if (meta.sessionHash === sessionHash) {
+        sessionCount++;
+        totalBytes += Number(meta.fileSize || 0);
+      }
+    } catch {
+      // Ignore incomplete/corrupt chunk dir
+    }
+  }
+  return { totalBytes, sessionCount };
+}
+
+export async function purgeStaleChunkSessions(maxAgeMs = 24 * 60 * 60 * 1000): Promise<number> {
+  const chunksRoot = getChunksRootDir();
+  if (!fs.existsSync(chunksRoot)) return 0;
+
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(chunksRoot, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+
+  const cutoff = Date.now() - maxAgeMs;
+  let purged = 0;
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const dirPath = path.join(chunksRoot, entry.name);
+    const metaPath = path.join(dirPath, 'meta.json');
+    let lastActive = 0;
+    try {
+      const raw = await fs.promises.readFile(metaPath, 'utf8');
+      const meta = JSON.parse(raw) as Partial<ChunkSessionMeta>;
+      lastActive = Number(meta.updatedAt || meta.createdAt || 0);
+    } catch {
+      const stat = await fs.promises.stat(dirPath).catch(() => null);
+      lastActive = stat ? stat.mtimeMs : 0;
+    }
+    if (lastActive < cutoff) {
+      await fs.promises.rm(dirPath, { recursive: true, force: true }).catch(() => {});
+      purged++;
+    }
+  }
+  return purged;
 }
 
 /**
@@ -222,7 +353,7 @@ export function stripPngExif(buffer: Buffer): Buffer {
 }
 
 /**
- * Universal in-memory EXIF metadata stripper for supported image types.
+ * Universal in-memory EXIF metadata stripper for JPEG and PNG image types.
  */
 export function stripExif(buffer: Buffer, mimeType: string): { buffer: Buffer; stripped: boolean } {
   if (mimeType === 'image/jpeg' || mimeType === 'image/jpg') {
@@ -232,6 +363,94 @@ export function stripExif(buffer: Buffer, mimeType: string): { buffer: Buffer; s
     return { buffer: stripPngExif(buffer), stripped: true };
   }
   return { buffer, stripped: false };
+}
+
+/**
+ * Strips EXIF/XMP/IPTC metadata across all supported image formats (JPEG, PNG, WebP, AVIF, GIF).
+ * JPEG and PNG use lossless in-memory segment removal; WebP/AVIF/GIF re-encode via sharp without metadata.
+ */
+export async function stripImageMetadata(
+  buffer: Buffer,
+  mimeType: string
+): Promise<{ buffer: Buffer; stripped: boolean }> {
+  if (mimeType === 'image/jpeg' || mimeType === 'image/jpg' || mimeType === 'image/png') {
+    return stripExif(buffer, mimeType);
+  }
+  try {
+    if (mimeType === 'image/webp') {
+      const cleaned = await sharp(buffer, { animated: true }).rotate().webp({ quality: 92 }).toBuffer();
+      return { buffer: cleaned, stripped: true };
+    }
+    if (mimeType === 'image/avif') {
+      const cleaned = await sharp(buffer).rotate().avif({ quality: 80 }).toBuffer();
+      return { buffer: cleaned, stripped: true };
+    }
+    if (mimeType === 'image/gif') {
+      const cleaned = await sharp(buffer, { animated: true }).rotate().gif().toBuffer();
+      return { buffer: cleaned, stripped: true };
+    }
+  } catch {
+    // Fall back to original buffer if sharp fails on an unusual/corrupt animated frame
+  }
+  return { buffer, stripped: false };
+}
+
+/**
+ * Strips container metadata tags from uploaded video files and applies +faststart for MP4/MOV
+ * without re-encoding video/audio streams.
+ */
+export async function stripVideoMetadata(filePath: string, ext: string): Promise<boolean> {
+  const tempPath = `${filePath}.stripped${ext}`;
+  const isMp4OrMov = ext === '.mp4' || ext === '.mov';
+  await acquireFfmpegSlot();
+  try {
+    const ok = await new Promise<boolean>((resolve) => {
+      const args = [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-y',
+        '-i',
+        filePath,
+        '-map_metadata',
+        '-1',
+        '-map_metadata:s',
+        '-1',
+        '-map_chapters',
+        '-1',
+        '-c',
+        'copy',
+        ...(isMp4OrMov ? ['-movflags', '+faststart'] : []),
+        tempPath,
+      ];
+      const ffmpeg = spawn(/*turbopackIgnore: true*/ process.env.FFMPEG_PATH || 'ffmpeg', args, {
+        stdio: 'ignore',
+      });
+      const timer = setTimeout(() => ffmpeg.kill(), 30_000);
+      ffmpeg.once('error', () => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+      ffmpeg.once('close', (code) => {
+        clearTimeout(timer);
+        resolve(code === 0);
+      });
+    });
+
+    if (ok) {
+      const stat = await fs.promises.stat(tempPath).catch(() => null);
+      if (stat && stat.size > 0) {
+        await fs.promises.rename(tempPath, filePath);
+        return true;
+      }
+    }
+  } catch {
+    // Fall back to original file if remuxing fails
+  } finally {
+    releaseFfmpegSlot();
+    await fs.promises.unlink(tempPath).catch(() => {});
+  }
+  return false;
 }
 
 export function validateFile(mimeType: string, size: number): { valid: boolean; mediaType?: 'image' | 'video'; error?: string } {
@@ -390,7 +609,7 @@ export async function saveUploadedStream(
     }
     if (fileSize !== declaredSize) throw new Error('Upload size did not match the declared file size.');
     const buffer = Buffer.concat(imageChunks);
-    const stripResult = stripExif(buffer, realMime);
+    const stripResult = await stripImageMetadata(buffer, realMime);
     exifStripped = stripResult.stripped;
     fileSize = stripResult.buffer.length;
     fileHash = crypto.createHash('sha256').update(stripResult.buffer).digest('hex');
@@ -417,6 +636,21 @@ export async function saveUploadedStream(
       await pipeline(Readable.from(withPrefix()), limiter, fs.createWriteStream(targetDiskPath));
       if (fileSize !== declaredSize) throw new Error('Upload size did not match the declared file size.');
       fileHash = hasher.digest('hex');
+
+      const strippedVideo = await stripVideoMetadata(targetDiskPath, ext);
+      if (strippedVideo) {
+        exifStripped = true;
+        const updatedStat = await fs.promises.stat(targetDiskPath);
+        fileSize = updatedStat.size;
+        const rehash = crypto.createHash('sha256');
+        await new Promise<void>((resolve, reject) => {
+          const rs = fs.createReadStream(targetDiskPath);
+          rs.on('data', (c) => rehash.update(c));
+          rs.once('end', () => resolve());
+          rs.once('error', reject);
+        });
+        fileHash = rehash.digest('hex');
+      }
     } catch (err) {
       await fs.promises.unlink(targetDiskPath).catch(() => {});
       throw err;
@@ -450,6 +684,128 @@ export async function saveUploadedFile(
   return saveUploadedStream(file.stream(), file.name, file.type, file.size, albumTitle, index);
 }
 
+export async function saveFinalizedFileFromDisk(
+  assembledTempPath: string,
+  originalName: string,
+  declaredMime: string,
+  declaredSize: number,
+  albumTitle?: string,
+  index?: number
+): Promise<SavedFileResult> {
+  originalName = path.basename(originalName).slice(0, 255) || 'upload';
+  const validation = validateFile(declaredMime, declaredSize);
+  if (!validation.valid || !validation.mediaType) {
+    throw new Error(validation.error || 'Invalid file');
+  }
+
+  const stat = await fs.promises.stat(assembledTempPath);
+  if (stat.size !== declaredSize) {
+    throw new Error('Assembled upload size did not match the declared file size.');
+  }
+
+  const head = Buffer.alloc(64);
+  const fh = await fs.promises.open(assembledTempPath, 'r');
+  let bytesRead = 0;
+  try {
+    const res = await fh.read(head, 0, 64, 0);
+    bytesRead = res.bytesRead;
+  } finally {
+    await fh.close();
+  }
+
+  const realMime = sniffMime(head.subarray(0, bytesRead));
+  if (!realMime) {
+    throw new Error('File content is not a recognised image or video format.');
+  }
+  const realValidation = validateFile(realMime, declaredSize);
+  if (!realValidation.valid || !realValidation.mediaType) {
+    throw new Error(realValidation.error || 'Invalid file');
+  }
+  if (realValidation.mediaType !== validation.mediaType) {
+    throw new Error('File content does not match its declared type.');
+  }
+  const mediaType = realValidation.mediaType;
+
+  ensureUploadDirExists();
+  const ext = EXT_BY_MIME[realMime];
+  const shortHash = crypto.randomBytes(3).toString('hex');
+
+  let formattedName = originalName;
+  let uniqueDiskFilename: string;
+
+  if (albumTitle && index !== undefined) {
+    const baseFormatted = generateAlbumFormattedName(albumTitle, index, ext);
+    formattedName = baseFormatted;
+    const nameWithoutExt = path.basename(baseFormatted, ext);
+    uniqueDiskFilename = `${nameWithoutExt}_${shortHash}${ext}`;
+  } else {
+    uniqueDiskFilename = `${crypto.randomUUID()}${ext}`;
+  }
+
+  const targetDiskPath = path.join(UPLOAD_DIR, uniqueDiskFilename);
+  let exifStripped = false;
+  let fileSize = declaredSize;
+  let fileHash = '';
+
+  try {
+    if (mediaType === 'image') {
+      if (declaredSize > MAX_IMAGE_SIZE) {
+        throw new Error('Image exceeds maximum allowed size of 5MB.');
+      }
+      const buffer = await fs.promises.readFile(assembledTempPath);
+      const stripResult = await stripImageMetadata(buffer, realMime);
+      exifStripped = stripResult.stripped;
+      fileSize = stripResult.buffer.length;
+      fileHash = crypto.createHash('sha256').update(stripResult.buffer).digest('hex');
+      await fs.promises.writeFile(targetDiskPath, stripResult.buffer);
+    } else {
+      if (declaredSize > MAX_VIDEO_SIZE) {
+        throw new Error('Video exceeds maximum allowed size of 200MB.');
+      }
+      await fs.promises.rename(assembledTempPath, targetDiskPath).catch(async () => {
+        await fs.promises.copyFile(assembledTempPath, targetDiskPath);
+        await fs.promises.unlink(assembledTempPath).catch(() => {});
+      });
+
+      const strippedVideo = await stripVideoMetadata(targetDiskPath, ext);
+      if (strippedVideo) {
+        exifStripped = true;
+      }
+      const updatedStat = await fs.promises.stat(targetDiskPath);
+      fileSize = updatedStat.size;
+      const hasher = crypto.createHash('sha256');
+      await new Promise<void>((resolve, reject) => {
+        const rs = fs.createReadStream(targetDiskPath);
+        rs.on('data', (c) => hasher.update(c));
+        rs.once('end', () => resolve());
+        rs.once('error', reject);
+      });
+      fileHash = hasher.digest('hex');
+    }
+  } catch (err) {
+    await fs.promises.unlink(targetDiskPath).catch(() => {});
+    throw err;
+  }
+
+  const posterFilename = `${path.basename(uniqueDiskFilename, ext)}_thumb.jpg`;
+  const posterDiskPath = path.join(UPLOAD_DIR, posterFilename);
+  const posterPath = await createCoverFrame(targetDiskPath, posterDiskPath, mediaType)
+    ? `/uploads/${posterFilename}`
+    : null;
+
+  return {
+    filePath: `/uploads/${uniqueDiskFilename}`,
+    posterPath,
+    originalName,
+    formattedName,
+    mimeType: realMime,
+    fileSize,
+    fileHash,
+    mediaType,
+    exifStripped,
+  };
+}
+
 export async function saveThumbnailFromBuffer(
   buffer: Buffer,
   baseName = 'external'
@@ -467,7 +823,7 @@ export async function saveThumbnailFromBuffer(
   const thumbFilename = `${uniqueId}_${safeBase}_thumb.jpg`;
   const thumbDiskPath = path.join(UPLOAD_DIR, thumbFilename);
 
-  const { buffer: cleanBuffer } = stripExif(buffer, realMime);
+  const { buffer: cleanBuffer } = await stripImageMetadata(buffer, realMime);
   await fs.promises.writeFile(rawDiskPath, cleanBuffer);
 
   const converted = await createCoverFrame(rawDiskPath, thumbDiskPath, 'image');

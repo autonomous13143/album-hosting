@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { albums, posts, albumItems, mediaAssets } from '@/db/schema';
-import { eq, and, inArray } from 'drizzle-orm';
+import { eq, and, inArray, isNull } from 'drizzle-orm';
 import { getCurrentUser, canModerate } from '@/lib/auth';
+import { invalidateCachePrefix } from '@/lib/cache';
 
 export async function POST(request: Request) {
   try {
@@ -32,7 +33,7 @@ export async function POST(request: Request) {
     const matchingAlbums = await db
       .select()
       .from(albums)
-      .where(and(eq(albums.guestSessionToken, cleanToken), eq(albums.isAnonymous, 1)))
+      .where(and(eq(albums.guestSessionToken, cleanToken), eq(albums.isAnonymous, 1), isNull(albums.deletedAt)))
       .limit(1);
 
     if (matchingAlbums.length === 0) {
@@ -82,6 +83,10 @@ export async function POST(request: Request) {
         .where(inArray(posts.id, postIds));
     }
 
+    invalidateCachePrefix('albums:');
+    invalidateCachePrefix('reels:');
+    invalidateCachePrefix('recommended:');
+
     return NextResponse.json({
       success: true,
       albumId: album.id,
@@ -90,6 +95,10 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     console.error('Claim album error:', error);
+    invalidateCachePrefix('albums:');
+    invalidateCachePrefix('reels:');
+    invalidateCachePrefix('recommended:');
+
     return NextResponse.json({ error: 'Failed to claim album.' }, { status: 500 });
   }
 }

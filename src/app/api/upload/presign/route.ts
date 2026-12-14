@@ -1,18 +1,25 @@
 import { NextResponse } from 'next/server';
+import { cookies } from 'next/headers';
 import crypto from 'crypto';
 import path from 'path';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { db, ensureDbInitialized } from '@/db';
+import { mediaAssets } from '@/db/schema';
 import { canModerate, getClientIp, getCurrentUser } from '@/lib/auth';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { getSiteSettings } from '@/lib/site-settings';
-import { validateFile } from '@/lib/storage';
+import { getActiveChunkStagingStats, MAX_ANONYMOUS_ALBUM_SIZE, validateFile } from '@/lib/storage';
 import { createPresignedUploadUrl, isR2Enabled } from '@/lib/r2';
 import { buildBlockedWarningMessage, checkSha256Blocked, recordUploadStrike } from '@/lib/fingerprint';
 
+const UPLOAD_SESSION_COOKIE = 'media_upload_session';
+
 export async function POST(request: Request) {
   try {
-    const rate = checkRateLimit(request, 'upload');
+    const rate = await checkRateLimitAsync(request, 'upload');
     if (!rate.success) return createRateLimitResponse(rate);
 
+    await ensureDbInitialized();
     const user = await getCurrentUser();
     if (!canModerate(user)) {
       const settings = await getSiteSettings();
@@ -29,7 +36,38 @@ export async function POST(request: Request) {
 
     const validation = validateFile(mimeType, fileSize);
     if (!validation.valid) {
-      return NextResponse.json({ error: validation.error || 'Invalid file.' }, { status: 400 });
+      const isSizeError = validation.error?.includes('exceeds maximum allowed size');
+      return NextResponse.json(
+        { error: validation.error || 'Invalid file.' },
+        { status: isSizeError ? 413 : 400 }
+      );
+    }
+
+    if (!user) {
+      const cookieStore = await cookies();
+      const uploadSession = cookieStore.get(UPLOAD_SESSION_COOKIE)?.value || null;
+      if (uploadSession) {
+        const sessionHash = crypto.createHash('sha256').update(uploadSession).digest('hex');
+        const currentTotal = await db
+          .select({
+            bytes: sql<number>`coalesce(sum(${mediaAssets.fileSize}), 0)`,
+          })
+          .from(mediaAssets)
+          .where(
+            and(
+              eq(mediaAssets.uploadSessionHash, sessionHash),
+              isNull(mediaAssets.albumId),
+              isNull(mediaAssets.postId)
+            )
+          );
+        const staging = await getActiveChunkStagingStats(sessionHash);
+        if (Number(currentTotal[0]?.bytes || 0) + staging.totalBytes + fileSize > MAX_ANONYMOUS_ALBUM_SIZE) {
+          return NextResponse.json(
+            { error: 'Anonymous uploads are limited to 500 MB per album.' },
+            { status: 413 }
+          );
+        }
+      }
     }
 
     if (sha256 && /^[a-f0-9]{64}$/.test(sha256)) {

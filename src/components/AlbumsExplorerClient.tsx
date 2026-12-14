@@ -41,11 +41,6 @@ function AlbumsPageContent({
   const searchParams = useSearchParams();
   const searchQuery = searchParams.get('q') || '';
   const sortParam = searchParams.get('sort');
-  const typeParam = searchParams.get('type');
-  const activeType =
-    typeParam === 'pics_only' || typeParam === 'vids_only' || typeParam === 'combined'
-      ? typeParam
-      : 'all';
 
   const [top24h, setTop24h] = useState<AlbumCardData[]>(initialTop24h);
   const [topWeek, setTopWeek] = useState<AlbumCardData[]>(initialTopWeek);
@@ -78,10 +73,10 @@ function AlbumsPageContent({
     return () => mq.removeEventListener('change', syncViewport);
   }, []);
 
-  // Reset page when search or type changes
+  // Reset page when search changes
   useEffect(() => {
     queueMicrotask(() => setCurrentPage(1));
-  }, [typeParam, searchQuery]);
+  }, [searchQuery]);
 
   // Initialize discreet mode from localStorage
   useEffect(() => {
@@ -116,7 +111,6 @@ function AlbumsPageContent({
       hasSsrInitialData.current &&
       currentPage === 1 &&
       !searchQuery.trim() &&
-      activeType === 'all' &&
       !sortParam &&
       !isMobileViewport
     ) {
@@ -129,7 +123,6 @@ function AlbumsPageContent({
     async function loadData() {
       try {
         setLoading(true);
-        const tParam = activeType !== 'all' ? `&type=${activeType}` : '';
         const qTrim = searchQuery.trim();
         const qParam = qTrim ? `&q=${encodeURIComponent(qTrim)}` : '';
 
@@ -139,8 +132,8 @@ function AlbumsPageContent({
         if (qTrim) {
           // Search mode: 2 parallel fetches (matching results newest-first + newly added albums below)
           const [resSearch, resNew] = await Promise.all([
-            fetch(`/api/albums?section=new&limit=${pageNextLimit}&page=${currentPage}${tParam}${qParam}`),
-            fetch(`/api/albums?section=new&limit=${page1Limit}&page=1${tParam}`),
+            fetch(`/api/albums?section=new&limit=${pageNextLimit}&page=${currentPage}${qParam}`),
+            fetch(`/api/albums?section=new&limit=${page1Limit}&page=1`),
           ]);
           const [dataSearch, dataNew] = await Promise.all([resSearch.json(), resNew.json()]);
           if (!ignore) {
@@ -156,7 +149,7 @@ function AlbumsPageContent({
         if (currentPage > 1) {
           // Page 2+: ONLY Newly Uploaded (8x6 = 48 desktop, 9x2 = 18 mobile)
           const resNew = await fetch(
-            `/api/albums?section=new&limit=${pageNextLimit}&firstPageLimit=${page1Limit}&page=${currentPage}${tParam}`
+            `/api/albums?section=new&limit=${pageNextLimit}&firstPageLimit=${page1Limit}&page=${currentPage}`
           );
           const dataNew = await resNew.json();
           if (!ignore) {
@@ -173,11 +166,11 @@ function AlbumsPageContent({
           return;
         }
 
-        // Page 1 Discovery mode: Viral (24h), Weekly, and Newly Uploaded (no Recommended)
+        // Page 1 Discovery mode: Viral (24h), Weekly, and Newly Uploaded
         const [res24h, resWeek, resNew] = await Promise.all([
-          fetch(`/api/albums?section=top_24h&limit=8${tParam}`),
-          fetch(`/api/albums?section=top_week&limit=8${tParam}`),
-          fetch(`/api/albums?section=new&limit=${page1Limit}&nextPageLimit=${pageNextLimit}&page=1${tParam}`),
+          fetch('/api/albums?section=top_24h&limit=8'),
+          fetch('/api/albums?section=top_week&limit=8'),
+          fetch(`/api/albums?section=new&limit=${page1Limit}&nextPageLimit=${pageNextLimit}&page=1`),
         ]);
 
         const [data24h, dataWeek, dataNew] = await Promise.all([
@@ -206,7 +199,7 @@ function AlbumsPageContent({
     return () => {
       ignore = true;
     };
-  }, [activeType, searchQuery, currentPage, sortParam, isMobileViewport]);
+  }, [searchQuery, currentPage, sortParam, isMobileViewport]);
 
   const handlePageChange = (newPage: number) => {
     if (newPage >= 1 && newPage <= totalPages && newPage !== currentPage) {
@@ -311,11 +304,6 @@ function AlbumsPageContent({
             <div className="flex items-center gap-2">
               <span className="text-zinc-400">Search results for:</span>
               <span className="text-white font-bold">&quot;{searchQuery}&quot;</span>
-              {typeParam && (
-                <span className="px-2 py-0.5 rounded bg-violet-500/20 text-violet-300 font-semibold uppercase text-[10px]">
-                  {typeParam === 'pics_only' ? 'Photos Only' : typeParam === 'vids_only' ? 'Videos Only' : typeParam}
-                </span>
-              )}
             </div>
             <Link
               href="/albums"

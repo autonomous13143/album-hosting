@@ -1,23 +1,35 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import crypto from 'crypto';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db, ensureDbInitialized } from '@/db';
 import { mediaAssets } from '@/db/schema';
-import { getClientIp, getCurrentUser } from '@/lib/auth';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { canModerate, getClientIp, getCurrentUser } from '@/lib/auth';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { deleteObjectFromR2, getR2PublicUrl } from '@/lib/r2';
+import { getSiteSettings } from '@/lib/site-settings';
 import { buildBlockedWarningMessage, checkSha256Blocked, recordUploadStrike } from '@/lib/fingerprint';
-import { validateFile } from '@/lib/storage';
+import { getActiveChunkStagingStats, MAX_ANONYMOUS_ALBUM_SIZE, validateFile } from '@/lib/storage';
 
 const UPLOAD_SESSION_COOKIE = 'media_upload_session';
 
 export async function POST(request: Request) {
   try {
-    const rate = checkRateLimit(request, 'upload');
+    const rate = await checkRateLimitAsync(request, 'upload');
     if (!rate.success) return createRateLimitResponse(rate);
 
     await ensureDbInitialized();
     const user = await getCurrentUser();
+    if (!canModerate(user)) {
+      const settings = await getSiteSettings();
+      if (settings.blockPublicUploads) {
+        return NextResponse.json(
+          { error: 'Uploads are currently paused by the site administrator.' },
+          { status: 403 }
+        );
+      }
+    }
+
     const body = await request.json();
 
     const objectKey = typeof body.objectKey === 'string' ? body.objectKey.trim().replace(/^\/+/, '') : '';
@@ -33,7 +45,8 @@ export async function POST(request: Request) {
     const validation = validateFile(mimeType, fileSize);
     if (!validation.valid || !validation.mediaType) {
       await deleteObjectFromR2(objectKey);
-      return NextResponse.json({ error: validation.error || 'Invalid file.' }, { status: 400 });
+      const isSizeError = validation.error?.includes('exceeds maximum allowed size');
+      return NextResponse.json({ error: validation.error || 'Invalid file.' }, { status: isSizeError ? 413 : 400 });
     }
 
     if (sha256 && /^[a-f0-9]{64}$/.test(sha256)) {
@@ -60,6 +73,29 @@ export async function POST(request: Request) {
     if (isNewUploadSession) uploadSession = crypto.randomBytes(32).toString('hex');
     const sessionHash = uploadSession ? crypto.createHash('sha256').update(uploadSession).digest('hex') : null;
 
+    if (!user && sessionHash) {
+      const currentTotal = await db
+        .select({
+          bytes: sql<number>`coalesce(sum(${mediaAssets.fileSize}), 0)`,
+        })
+        .from(mediaAssets)
+        .where(
+          and(
+            eq(mediaAssets.uploadSessionHash, sessionHash),
+            isNull(mediaAssets.albumId),
+            isNull(mediaAssets.postId)
+          )
+        );
+      const staging = await getActiveChunkStagingStats(sessionHash);
+      if (Number(currentTotal[0]?.bytes || 0) + staging.totalBytes + fileSize > MAX_ANONYMOUS_ALBUM_SIZE) {
+        await deleteObjectFromR2(objectKey);
+        return NextResponse.json(
+          { error: 'Anonymous uploads are limited to 500 MB per album.' },
+          { status: 413 }
+        );
+      }
+    }
+
     const assetId = crypto.randomUUID();
     const publicUrl = getR2PublicUrl(objectKey);
 
@@ -75,7 +111,7 @@ export async function POST(request: Request) {
       fileHash: sha256 || null,
       uploaderId: user?.userId ?? null,
       uploadSessionHash: sessionHash,
-      exifStripped: 1,
+      exifStripped: 0,
       createdAt: new Date(),
     });
 
@@ -88,12 +124,14 @@ export async function POST(request: Request) {
         originalName,
         formattedName: originalName,
         fileSize,
+        exifStripped: false,
       },
     });
 
     if (isNewUploadSession && uploadSession) {
       res.cookies.set(UPLOAD_SESSION_COOKIE, uploadSession, {
         httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
         sameSite: 'lax',
         path: '/',
         maxAge: 60 * 60 * 24,

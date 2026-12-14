@@ -3,11 +3,11 @@ import { db, ensureDbInitialized } from '@/db';
 import { users } from '@/db/schema';
 import { eq, or } from 'drizzle-orm';
 import { verifyPassword, createSessionToken, COOKIE_NAME, getClientIp, shouldUseSecureCookie } from '@/lib/auth';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 
 export async function POST(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'auth');
+    const rateCheck = await checkRateLimitAsync(request, 'auth');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }

@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
 import { getPresenceCountsAsync, recordPresenceAsync } from '@/lib/presence';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
-  const rate = checkRateLimit(request, 'api');
+  const rate = await checkRateLimitAsync(request, 'api');
   if (!rate.success) return createRateLimitResponse(rate);
 
   const { searchParams } = new URL(request.url);
@@ -15,7 +15,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const rate = checkRateLimit(request, 'api');
+    const rate = await checkRateLimitAsync(request, 'api');
     if (!rate.success) return createRateLimitResponse(rate);
 
     const body = await request.json();

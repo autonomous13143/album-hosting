@@ -4,7 +4,8 @@ import { db, ensureDbInitialized } from '@/db';
 import { users, albums, dmcaTickets, moderationLogs, reports } from '@/db/schema';
 import { eq, desc, and, lte, inArray, count } from 'drizzle-orm';
 import { getCurrentUser, isAdmin } from '@/lib/auth';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
+import { invalidateCachePrefix } from '@/lib/cache';
 
 export async function GET() {
   try {
@@ -62,7 +63,7 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'auth');
+    const rateCheck = await checkRateLimitAsync(request, 'auth');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
@@ -145,6 +146,8 @@ export async function POST(request: Request) {
             banReason: banReason ? String(banReason).trim().slice(0, 500) : 'Violation of community terms',
           })
           .where(eq(users.id, targetUserId));
+        invalidateCachePrefix(`user-session:${targetUserId}`);
+        invalidateCachePrefix('albums:');
 
         return NextResponse.json({
           success: true,
@@ -162,6 +165,8 @@ export async function POST(request: Request) {
             banReason: null,
           })
           .where(eq(users.id, targetUserId));
+        invalidateCachePrefix(`user-session:${targetUserId}`);
+        invalidateCachePrefix('albums:');
 
         return NextResponse.json({
           success: true,
@@ -173,6 +178,12 @@ export async function POST(request: Request) {
         const userFiles = await collectUserFiles(targetUserId);
         await db.delete(users).where(eq(users.id, targetUserId));
         await removeFiles(userFiles);
+        invalidateCachePrefix(`user-session:${targetUserId}`);
+        invalidateCachePrefix('albums:');
+        invalidateCachePrefix('reels:');
+        invalidateCachePrefix('uploads-acl:');
+        invalidateCachePrefix('recommended:');
+        invalidateCachePrefix('connected:');
         return NextResponse.json({
           success: true,
           message: `User @${targetUser.username} and associated uploads have been permanently deleted.`,
@@ -191,6 +202,8 @@ export async function POST(request: Request) {
             isModHighlighted: role === 'moderator' || role === 'admin' ? 1 : 0,
           })
           .where(eq(users.id, targetUserId));
+        invalidateCachePrefix(`user-session:${targetUserId}`);
+        invalidateCachePrefix('albums:');
 
         return NextResponse.json({
           success: true,
@@ -241,6 +254,8 @@ export async function POST(request: Request) {
         }
 
         await db.update(users).set(userUpdates).where(eq(users.id, targetUserId));
+        invalidateCachePrefix(`user-session:${targetUserId}`);
+        invalidateCachePrefix('albums:');
         return NextResponse.json({
           success: true,
           message: `Updated user @${userUpdates.username || targetUser.username}.`,

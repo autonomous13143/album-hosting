@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import { db } from '@/db';
+import { db, ensureDbInitialized } from '@/db';
 import { albums } from '@/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { getClientIp } from './auth';
 import { getRedis } from './redis';
 
@@ -78,24 +78,63 @@ export async function flushPendingViews(): Promise<number> {
   const redis = getRedis();
   if (redis) {
     flushInFlight = true;
+    const flushingKey = `views:flushing:${crypto.randomUUID()}`;
     try {
-      const pending = await redis.hgetall('views:pending');
-      const entries = Object.entries(pending).filter(([, v]) => Number(v) > 0);
-      if (entries.length === 0) return 0;
-      await redis.del('views:pending');
+      const exists = await redis.exists('views:pending');
+      if (!exists) return 0;
+
+      try {
+        await redis.rename('views:pending', flushingKey);
+      } catch {
+        // Another worker renamed views:pending first or key vanished concurrently
+        return 0;
+      }
+
+      const pending = await redis.hgetall(flushingKey);
+      await redis.del(flushingKey).catch(() => {});
+
+      const aggregated = new Map<string, number>();
+      for (const [albumId, rawDelta] of Object.entries(pending)) {
+        const delta = Math.trunc(Number(rawDelta));
+        if (!albumId || !Number.isFinite(delta) || delta <= 0) continue;
+        aggregated.set(albumId, (aggregated.get(albumId) || 0) + delta);
+      }
+      if (aggregated.size === 0) return 0;
+
+      await ensureDbInitialized();
+      const candidateIds = Array.from(aggregated.keys());
+      let validIds: Set<string>;
+      try {
+        const existing = await db
+          .select({ id: albums.id })
+          .from(albums)
+          .where(and(inArray(albums.id, candidateIds), isNull(albums.deletedAt)));
+        validIds = new Set(existing.map((r) => r.id));
+      } catch {
+        // Transient DB failure querying existence: re-queue all candidates
+        for (const [albumId, delta] of aggregated.entries()) {
+          await redis.hincrby('views:pending', albumId, delta).catch(() => {});
+        }
+        return 0;
+      }
+
       let flushed = 0;
-      for (const [albumId, rawDelta] of entries) {
-        const delta = Number(rawDelta);
-        if (!Number.isFinite(delta) || delta <= 0) continue;
-        await db
-          .update(albums)
-          .set({ viewCount: sql`${albums.viewCount} + ${delta}` })
-          .where(eq(albums.id, albumId))
-          .then(() => { flushed++; })
-          .catch(() => redis.hincrby('views:pending', albumId, delta));
+      for (const [albumId, delta] of aggregated.entries()) {
+        // Do NOT re-queue deleted or non-existent album IDs
+        if (!validIds.has(albumId)) continue;
+        try {
+          await db
+            .update(albums)
+            .set({ viewCount: sql`${albums.viewCount} + ${delta}` })
+            .where(and(eq(albums.id, albumId), isNull(albums.deletedAt)));
+          flushed++;
+        } catch {
+          await redis.hincrby('views:pending', albumId, delta).catch(() => {});
+        }
       }
       return flushed;
     } finally {
+      await redis.del(flushingKey).catch(() => {});
       flushInFlight = false;
     }
   }
@@ -107,13 +146,35 @@ export async function flushPendingViews(): Promise<number> {
 
   let flushedAlbums = 0;
   try {
+    await ensureDbInitialized();
+    const candidateIds = snapshot.filter(([, delta]) => delta > 0).map(([albumId]) => albumId);
+    if (candidateIds.length === 0) return 0;
+
+    let validIds: Set<string>;
+    try {
+      const existing = await db
+        .select({ id: albums.id })
+        .from(albums)
+        .where(and(inArray(albums.id, candidateIds), isNull(albums.deletedAt)));
+      validIds = new Set(existing.map((r) => r.id));
+    } catch {
+      for (const [albumId, delta] of snapshot) {
+        if (delta > 0) {
+          pendingViewCounts.set(albumId, (pendingViewCounts.get(albumId) || 0) + delta);
+        }
+      }
+      return 0;
+    }
+
     for (const [albumId, delta] of snapshot) {
       if (delta <= 0) continue;
+      // Do NOT re-queue deleted or non-existent album IDs
+      if (!validIds.has(albumId)) continue;
       try {
         await db
           .update(albums)
           .set({ viewCount: sql`${albums.viewCount} + ${delta}` })
-          .where(eq(albums.id, albumId));
+          .where(and(eq(albums.id, albumId), isNull(albums.deletedAt)));
         flushedAlbums++;
       } catch {
         pendingViewCounts.set(albumId, (pendingViewCounts.get(albumId) || 0) + delta);
@@ -128,6 +189,16 @@ export async function flushPendingViews(): Promise<number> {
 export function resetViewBufferForTest(): void {
   recentViewHashes.clear();
   pendingViewCounts.clear();
+}
+
+const gViewBuffer = globalThis as unknown as { __viewBufferShutdownHooked?: boolean };
+if (typeof process !== 'undefined' && process.env.NODE_ENV !== 'test' && !gViewBuffer.__viewBufferShutdownHooked) {
+  gViewBuffer.__viewBufferShutdownHooked = true;
+  const handleShutdown = () => {
+    void flushPendingViews();
+  };
+  process.once('SIGTERM', handleShutdown);
+  process.once('SIGINT', handleShutdown);
 }
 
 if (typeof setInterval !== 'undefined') {

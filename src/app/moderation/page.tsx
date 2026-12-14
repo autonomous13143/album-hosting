@@ -718,14 +718,19 @@ export default function ModerationPortalPage() {
                           <span className="px-2.5 py-0.5 rounded-full bg-pink-500/15 border border-pink-500/40 text-pink-300 text-[10px] font-black uppercase">
                             RESTRICTED
                           </span>
-                          {album.type && (
-                            <span className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-700 text-zinc-300 text-[10px] font-bold uppercase">
-                              {album.type.replace('_', ' ')}
-                            </span>
-                          )}
                           <Link href={`/albums/${album.id}`} target="_blank" className="text-sm font-bold text-white hover:text-pink-400">
                             {album.title}
                           </Link>
+                          <div className="ml-auto flex items-center gap-1.5 text-[11px] text-zinc-300 shrink-0">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 font-bold">
+                              <ImageIcon className="w-3 h-3 text-emerald-400" />
+                              <span>{pics}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 font-bold">
+                              <Film className="w-3 h-3 text-sky-400" />
+                              <span>{vids}</span>
+                            </span>
+                          </div>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
@@ -736,17 +741,6 @@ export default function ModerationPortalPage() {
                           </span>
                           <span>·</span>
                           <span>{formatModTimeAgo(album.createdAt)}</span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 font-bold">
-                            <ImageIcon className="w-3 h-3 text-emerald-400" />
-                            <span>{pics}</span>
-                          </span>
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 font-bold">
-                            <Film className="w-3 h-3 text-sky-400" />
-                            <span>{vids}</span>
-                          </span>
                         </div>
 
                         <MediaStrip albumId={album.id} media={album.media} />
@@ -873,17 +867,68 @@ export default function ModerationPortalPage() {
                 }
                 return (
                   <div className="space-y-2">
-                    <div className="rounded-2xl bg-[#121216] border border-zinc-800 divide-y divide-zinc-800/70">
-                      {pageLogs.map((l) => (
-                        <div key={l.id} className="p-3 text-xs flex flex-wrap items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="font-bold text-white">@{l.moderator.username}</span>{' '}
-                            <span className="text-pink-400 font-bold uppercase">{l.action}</span>{' '}
-                            <span className="text-zinc-400 break-words">{l.reason || l.entityId}</span>
-                          </div>
-                          <span className="text-[11px] text-zinc-500 shrink-0">{formatModTimeAgo(l.createdAt)}</span>
-                        </div>
-                      ))}
+                    <div className="rounded-2xl bg-[#121216] border border-zinc-800 overflow-hidden">
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="border-b border-zinc-800 bg-zinc-900/60 text-zinc-400 text-[11px]">
+                              <th className="py-2.5 px-3 font-bold whitespace-nowrap">User</th>
+                              <th className="py-2.5 px-3 font-bold whitespace-nowrap">Action</th>
+                              <th className="py-2.5 px-3 font-bold whitespace-nowrap">Target ID</th>
+                              <th className="py-2.5 px-3 font-bold">Reason</th>
+                              <th className="py-2.5 px-3 font-bold text-right whitespace-nowrap">When</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-zinc-800/70">
+                            {pageLogs.map((l) => {
+                              const isExpanded = Boolean(expandedItems[l.id]);
+                              const reasonText = l.reason || '—';
+                              return (
+                                <tr key={l.id} className="hover:bg-zinc-900/40 align-top">
+                                  <td className="py-2.5 px-3 font-bold text-white whitespace-nowrap">
+                                    @{l.moderator.username}
+                                  </td>
+                                  <td className="py-2.5 px-3 whitespace-nowrap">
+                                    <span className="px-2 py-0.5 rounded bg-pink-500/15 border border-pink-500/30 text-pink-300 font-bold uppercase text-[10px]">
+                                      {l.action}
+                                    </span>
+                                  </td>
+                                  <td className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap">
+                                    {l.entityType === 'album' ? (
+                                      <Link
+                                        href={`/albums/${l.entityId}`}
+                                        target="_blank"
+                                        className="text-sky-400 hover:text-sky-300 hover:underline inline-flex items-center gap-1"
+                                        title={`Open album ${l.entityId}`}
+                                      >
+                                        <span>{l.entityId.slice(0, 8)}</span>
+                                      </Link>
+                                    ) : (
+                                      <span className="text-zinc-400" title={l.entityId}>
+                                        {l.entityId.slice(0, 8)}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-zinc-300 max-w-[180px] sm:max-w-[320px]">
+                                    <div
+                                      onClick={() =>
+                                        setExpandedItems((prev) => ({ ...prev, [l.id]: !prev[l.id] }))
+                                      }
+                                      className={`${isExpanded ? 'whitespace-normal break-words' : 'truncate'} cursor-pointer hover:text-white`}
+                                      title={reasonText}
+                                    >
+                                      {reasonText}
+                                    </div>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right text-[11px] text-zinc-500 whitespace-nowrap">
+                                    {formatModTimeAgo(l.createdAt)}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                     {totalPages > 1 && (
                       <div className="flex items-center justify-center gap-1.5 pt-1">
@@ -994,14 +1039,19 @@ export default function ModerationPortalPage() {
                         <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase">
                           PENDING
                         </span>
-                        {album.type && (
-                          <span className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-700 text-zinc-300 text-[10px] font-bold uppercase">
-                            {album.type.replace('_', ' ')}
-                          </span>
-                        )}
                         <Link href={`/albums/${album.id}`} target="_blank" className="text-sm font-bold text-white hover:text-pink-400">
                           {album.title}
                         </Link>
+                        <div className="ml-auto flex items-center gap-1.5 text-[11px] text-zinc-300 shrink-0">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 font-bold">
+                            <ImageIcon className="w-3 h-3 text-emerald-400" />
+                            <span>{pics}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 font-bold">
+                            <Film className="w-3 h-3 text-sky-400" />
+                            <span>{vids}</span>
+                          </span>
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
@@ -1012,17 +1062,6 @@ export default function ModerationPortalPage() {
                         </span>
                         <span>·</span>
                         <span>{formatModTimeAgo(album.createdAt)}</span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-300">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 font-bold">
-                          <ImageIcon className="w-3 h-3 text-emerald-400" />
-                          <span>{pics}</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 font-bold">
-                          <Film className="w-3 h-3 text-sky-400" />
-                          <span>{vids}</span>
-                        </span>
                       </div>
 
                       <MediaStrip albumId={album.id} media={album.media} />
@@ -1116,11 +1155,6 @@ export default function ModerationPortalPage() {
                         <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase">
                           {rep.reportCount || 1} {(rep.reportCount || 1) === 1 ? 'REPORT' : 'REPORTS'}
                         </span>
-                        {rep.album?.type && (
-                          <span className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-700 text-zinc-300 text-[10px] font-bold uppercase">
-                            {rep.album.type.replace('_', ' ')}
-                          </span>
-                        )}
                         {rep.album ? (
                           <Link href={`/albums/${rep.album.id}`} target="_blank" rel="noopener noreferrer" className="text-sm font-bold text-white hover:text-pink-400">
                             {rep.album.title}

@@ -21,6 +21,7 @@ const TIMESTAMP_COLS = new Set([
   'sla_due_at',
   'expires_at',
   'consumed_at',
+  'locked_until',
 ]);
 
 // site_settings.updated_at is an integer in both SQLite and Postgres
@@ -48,6 +49,7 @@ const TABLES = [
   'site_settings',
   'blocked_media_fingerprints',
   'user_strikes',
+  'pin_lockouts',
 ];
 
 function toPgValue(table, col, val) {
@@ -72,6 +74,25 @@ async function main() {
   const pg = new Pool({ connectionString: pgUrl });
 
   try {
+    // Load PG deletion tombstones and moderation_logs deletes so we never resurrect deleted albums/posts/media
+    const deletedEntityIds = {
+      album: new Set(),
+      post: new Set(),
+      media: new Set(),
+    };
+    try {
+      const modRes = await pg.query(
+        `SELECT entity_id, entity_type FROM moderation_logs WHERE action = 'delete'`
+      );
+      for (const r of modRes.rows) {
+        if (r.entity_type === 'album') deletedEntityIds.album.add(r.entity_id);
+        else if (r.entity_type === 'post') deletedEntityIds.post.add(r.entity_id);
+        else if (r.entity_type === 'media') deletedEntityIds.media.add(r.entity_id);
+      }
+    } catch {
+      // Fresh DB without moderation_logs yet
+    }
+
     for (const table of TABLES) {
       let rows = [];
       let columns = [];
@@ -103,7 +124,38 @@ async function main() {
       const insertSql = `INSERT INTO "${table}" (${colSql}) VALUES (${paramSql}) ON CONFLICT DO NOTHING`;
 
       let inserted = 0;
+      let skippedTombstone = 0;
+      let updatedTombstone = 0;
       for (const row of rows) {
+        const id = row.id ? String(row.id) : null;
+        if (
+          (table === 'albums' && id && deletedEntityIds.album.has(id)) ||
+          (table === 'posts' && id && deletedEntityIds.post.has(id)) ||
+          (table === 'media_assets' &&
+            ((id && deletedEntityIds.media.has(id)) ||
+              (row.album_id && deletedEntityIds.album.has(String(row.album_id))) ||
+              (row.post_id && deletedEntityIds.post.has(String(row.post_id))))) ||
+          ((table === 'album_items' || table === 'views' || table === 'likes' || table === 'saved_albums' || table === 'comments' || table === 'pin_lockouts') &&
+            row.album_id &&
+            deletedEntityIds.album.has(String(row.album_id)))
+        ) {
+          skippedTombstone++;
+          continue;
+        }
+
+        // Propagate soft-delete tombstones from SQLite -> PG if PG row exists with deleted_at IS NULL
+        if (table === 'albums' && id && row.deleted_at != null) {
+          const deletedAtPg = toPgValue('albums', 'deleted_at', row.deleted_at);
+          const updatedAtPg = toPgValue('albums', 'updated_at', row.updated_at || row.deleted_at);
+          const upd = await pg
+            .query(
+              `UPDATE "albums" SET deleted_at = $1, deleted_by = COALESCE($2, deleted_by), updated_at = GREATEST(updated_at, $3) WHERE id = $4 AND deleted_at IS NULL`,
+              [deletedAtPg, row.deleted_by ?? null, updatedAtPg, id]
+            )
+            .catch(() => null);
+          if (upd && upd.rowCount > 0) updatedTombstone++;
+        }
+
         const values = validCols.map((c) => toPgValue(table, c, row[c]));
         const r = await pg.query(insertSql, values).catch((err) => {
           console.warn(`[warn] ${table} row skipped:`, err.message);
@@ -111,7 +163,9 @@ async function main() {
         });
         if (r && r.rowCount > 0) inserted++;
       }
-      console.log(`[migrated] ${table}: ${inserted}/${rows.length} rows inserted`);
+      console.log(
+        `[migrated] ${table}: ${inserted}/${rows.length} inserted (skippedTombstones=${skippedTombstone}, updatedTombstones=${updatedTombstone})`
+      );
     }
   } finally {
     await pg.end();

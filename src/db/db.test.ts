@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { db, ensureDbInitialized } from './index';
-import { users, albums, mediaAssets, dmcaTickets, dmcaMessages, views, likes } from './schema';
-import { eq } from 'drizzle-orm';
+import { users, albums, mediaAssets, dmcaTickets, dmcaMessages, views, likes, pinLockouts } from './schema';
+import { eq, sql } from 'drizzle-orm';
 import crypto from 'crypto';
 
 describe('Database Initialization & Schema Expansion (Milestone 1.1)', () => {
@@ -191,6 +191,53 @@ describe('Database Initialization & Schema Expansion (Milestone 1.1)', () => {
     const albumLikes = await db.select().from(likes).where(eq(likes.albumId, albumId));
     expect(albumViews.length).toBe(1);
     expect(albumLikes.length).toBe(1);
+  });
+
+  it('supports pin_lockouts persistence and numeric count() coercion', async () => {
+    const userId = crypto.randomUUID();
+    await db.insert(users).values({
+      id: userId,
+      email: `pin_db_${Date.now()}@example.com`,
+      username: `pin_db_${Date.now()}`,
+      passwordHash: 'dummy',
+      role: 'user',
+      status: 'active',
+      createdAt: new Date(),
+    });
+
+    const albumId = crypto.randomUUID();
+    const now = new Date();
+    await db.insert(albums).values({
+      id: albumId,
+      userId,
+      title: 'Pin Lockout Schema Test',
+      slug: `pin-schema-${albumId.slice(0, 8)}`,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const actorKey = 'ip:192.0.2.55';
+    const lockUntil = new Date(now.getTime() + 600_000);
+    await db.insert(pinLockouts).values({
+      id: `${albumId}:${actorKey}`,
+      albumId,
+      actorKey,
+      failures: 5,
+      lockedUntil: lockUntil,
+      updatedAt: now,
+    });
+
+    const [row] = await db.select().from(pinLockouts).where(eq(pinLockouts.id, `${albumId}:${actorKey}`));
+    expect(row.failures).toBe(5);
+    expect(row.lockedUntil).not.toBeNull();
+
+    const countRows = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(pinLockouts)
+      .where(eq(pinLockouts.albumId, albumId));
+    const coercedCount = Number(countRows[0]?.count ?? 0);
+    expect(typeof coercedCount).toBe('number');
+    expect(coercedCount).toBe(1);
   });
 });
 
