@@ -18,6 +18,10 @@ import {
   X,
   CheckCircle2,
   Link2,
+  ChevronUp,
+  ChevronDown,
+  RotateCw,
+  WifiOff,
 } from 'lucide-react';
 
 interface ConnectedAlbumItem {
@@ -41,10 +45,92 @@ interface QueueItem {
   providerLabel?: string;
   fileSize: number;
   fingerprint: string;
-  status: 'idle' | 'uploading' | 'completed' | 'error';
+  sha256?: string;
+  uploadId?: string;
+  uploadToken?: string;
+  status: 'idle' | 'uploading' | 'paused' | 'completed' | 'error';
   progress: number;
   assetId?: string;
   errorMessage?: string;
+}
+
+const CHUNK_SIZE_BYTES = 2 * 1024 * 1024;
+const MAX_CHUNK_RETRIES = 10;
+
+async function computeFullSha256(file: File): Promise<string | undefined> {
+  if (typeof window === 'undefined' || !window.crypto?.subtle || file.size > 50 * 1024 * 1024) {
+    return undefined;
+  }
+  const buf = await file.arrayBuffer();
+  const hashBuf = await window.crypto.subtle.digest('SHA-256', buf);
+  return Array.from(new Uint8Array(hashBuf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function getResumeStorageKey(fingerprint: string): string {
+  return `upload_resume:${fingerprint}`;
+}
+
+function loadSavedUploadSession(fingerprint: string): { uploadId: string; uploadToken: string } | null {
+  if (typeof sessionStorage === 'undefined') return null;
+  try {
+    const raw = sessionStorage.getItem(getResumeStorageKey(fingerprint));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { uploadId?: string; uploadToken?: string };
+    if (parsed.uploadId && parsed.uploadToken) {
+      return { uploadId: parsed.uploadId, uploadToken: parsed.uploadToken };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function saveUploadSession(fingerprint: string, uploadId: string, uploadToken: string) {
+  if (typeof sessionStorage === 'undefined') return;
+  try {
+    sessionStorage.setItem(getResumeStorageKey(fingerprint), JSON.stringify({ uploadId, uploadToken }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function createQueueItemId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().slice(0, 12);
+  }
+  return `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  avif: 'image/avif',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+};
+
+function inferUploadMimeType(file: File): string {
+  if (file.type && file.type !== 'application/octet-stream') {
+    return file.type;
+  }
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
+function clearSavedUploadSession(fingerprint: string) {
+  if (typeof sessionStorage === 'undefined') return;
+  try {
+    sessionStorage.removeItem(getResumeStorageKey(fingerprint));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 async function computeFileFingerprint(file: File): Promise<string> {
@@ -82,7 +168,7 @@ interface AuthUser {
   role: 'anonymous' | 'user' | 'moderator' | 'admin';
 }
 
-const PRESET_TAGS = ['exclusive', 'verified', 'studio', 'leaked', 'amateur', 'hd', 'backstage'];
+const PRESET_TAGS = ['exclusive', 'verified', 'amateur', 'hd'];
 
 export default function UploadPage() {
   const router = useRouter();
@@ -104,16 +190,24 @@ export default function UploadPage() {
   // Form state
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [albumType, setAlbumType] = useState<'combined' | 'pics_only' | 'vids_only'>('combined');
   const [visibility, setVisibility] = useState<'public' | 'private'>('public');
   const [pin, setPin] = useState('');
   const [autoDelete, setAutoDelete] = useState(false);
-  const [selectedTags, setSelectedTags] = useState<string[]>(['exclusive']);
+  const [autoDeleteHours, setAutoDeleteHours] = useState(24);
+  const [autoDeleteMins, setAutoDeleteMins] = useState(0);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [customTagInput, setCustomTagInput] = useState('');
 
-  // Queue state
+  // Queue & network state
   const [queue, setQueue] = useState<QueueItem[]>([]);
+  const queueRef = useRef<QueueItem[]>([]);
+  const [isOffline, setIsOffline] = useState(false);
+
+  useEffect(() => {
+    queueRef.current = queue;
+  }, [queue]);
   const [uploading, setUploading] = useState(false);
+  const [retryingItemId, setRetryingItemId] = useState<string | null>(null);
   const [uploadProgressText, setUploadProgressText] = useState('');
   const [overallProgress, setOverallProgress] = useState(0);
   const [generalError, setGeneralError] = useState<string | null>(null);
@@ -143,6 +237,41 @@ export default function UploadPage() {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncNetwork = () => setIsOffline(!navigator.onLine);
+    syncNetwork();
+    window.addEventListener('online', syncNetwork);
+    window.addEventListener('offline', syncNetwork);
+    return () => {
+      window.removeEventListener('online', syncNetwork);
+      window.removeEventListener('offline', syncNetwork);
+    };
+  }, []);
+
+  const applyAutoDeleteTime = (rawHours: number, rawMins: number) => {
+    const h = Math.min(24, Math.max(0, Math.trunc(Number.isFinite(rawHours) ? rawHours : 0)));
+    if (h >= 24) {
+      setAutoDeleteHours(24);
+      setAutoDeleteMins(0);
+      return;
+    }
+    let m = Math.min(59, Math.max(0, Math.trunc(Number.isFinite(rawMins) ? rawMins : 0)));
+    if (h === 0 && m < 5) m = 5;
+    setAutoDeleteHours(h);
+    setAutoDeleteMins(m);
+  };
+
+  const stepAutoDeleteHours = (delta: number) => {
+    applyAutoDeleteTime(autoDeleteHours + delta, autoDeleteMins);
+  };
+
+  const stepAutoDeleteMins = (delta: number) => {
+    const total = Math.min(1440, Math.max(5, autoDeleteHours * 60 + autoDeleteMins + delta));
+    setAutoDeleteHours(Math.floor(total / 60));
+    setAutoDeleteMins(total % 60);
+  };
 
   const isGuest = !currentUser || currentUser.role === 'anonymous';
   const isStaff = currentUser?.role === 'admin' || currentUser?.role === 'moderator';
@@ -178,7 +307,8 @@ export default function UploadPage() {
     setGeneralError(null);
     setDuplicateNotice(null);
     const MAX_FILES = 200;
-    const availableSlots = Math.max(0, MAX_FILES - queue.length);
+    const currentQueue = queueRef.current;
+    const availableSlots = Math.max(0, MAX_FILES - currentQueue.length);
     if (availableSlots <= 0) {
       setGeneralError('Maximum 200 files reached for this album.');
       return;
@@ -190,9 +320,9 @@ export default function UploadPage() {
 
     const filesToProcess = files.slice(0, availableSlots);
     const newItems: QueueItem[] = [];
-    const seenFingerprints = new Set(queue.map((q) => q.fingerprint));
-    const seenNameSizes = new Set(
-      queue.filter((q) => q.file).map((q) => `${q.file!.name.toLowerCase()}::${q.fileSize}`)
+    const seenFingerprints = new Set(currentQueue.map((q) => q.fingerprint));
+    const seenSha256s = new Set(
+      currentQueue.map((q) => q.sha256).filter((v): v is string => Boolean(v))
     );
     let skippedDuplicates = 0;
 
@@ -220,17 +350,18 @@ export default function UploadPage() {
         continue;
       }
 
-      const nameSizeKey = `${file.name.toLowerCase()}::${file.size}`;
       const fingerprint = await computeFileFingerprint(file);
-      if (seenFingerprints.has(fingerprint) || seenNameSizes.has(nameSizeKey)) {
+      const sha256 = await computeFullSha256(file);
+      if (seenFingerprints.has(fingerprint) || (sha256 && seenSha256s.has(sha256))) {
         skippedDuplicates++;
         continue;
       }
       seenFingerprints.add(fingerprint);
-      seenNameSizes.add(nameSizeKey);
+      if (sha256) seenSha256s.add(sha256);
 
+      const savedSession = loadSavedUploadSession(fingerprint);
       newItems.push({
-        id: Math.random().toString(36).substring(2, 9),
+        id: createQueueItemId(),
         file,
         displayName: file.name,
         previewUrl: URL.createObjectURL(file),
@@ -238,45 +369,43 @@ export default function UploadPage() {
         sourceType: 'upload',
         fileSize: file.size,
         fingerprint,
+        sha256,
+        uploadId: savedSession?.uploadId,
+        uploadToken: savedSession?.uploadToken,
         status: 'idle',
         progress: 0,
       });
     }
 
     if (skippedDuplicates > 0) {
-      setDuplicateNotice(`Removed ${skippedDuplicates} duplicate ${skippedDuplicates === 1 ? 'file' : 'files'} (matching content or filename).`);
+      setDuplicateNotice(`Skipped ${skippedDuplicates} duplicate ${skippedDuplicates === 1 ? 'file' : 'files'} (matching content).`);
     }
     if (newItems.length > 0) {
+      queueRef.current = [...queueRef.current, ...newItems];
       setQueue((prev) => [...prev, ...newItems]);
 
       // Instant Layer 1 preflight check against taken-down DMCA / non-consensual hashes
-      if (typeof window !== 'undefined' && window.crypto?.subtle) {
-        void (async () => {
-          for (const item of newItems) {
-            if (!item.file || item.file.size > 50 * 1024 * 1024) continue;
-            try {
-              const buf = await item.file.arrayBuffer();
-              const hashBuf = await window.crypto.subtle.digest('SHA-256', buf);
-              const sha256 = Array.from(new Uint8Array(hashBuf))
-                .map((b) => b.toString(16).padStart(2, '0'))
-                .join('');
-              const res = await fetch('/api/upload/preflight', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sha256 }),
-              });
-              const data = await res.json().catch(() => ({}));
-              if (data.blocked) {
-                setQueue((prev) => prev.filter((q) => q.id !== item.id));
-                if (item.previewUrl.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
-                setGeneralError(data.warning || 'Upload blocked: This media matches previously taken-down content.');
-              }
-            } catch {
-              // Non-fatal; server-side upload route enforces Layer 1 & Layer 2 unconditionally
+      void (async () => {
+        for (const item of newItems) {
+          if (!item.sha256) continue;
+          try {
+            const res = await fetch('/api/upload/preflight', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ sha256: item.sha256 }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (data.blocked) {
+              setQueue((prev) => prev.filter((q) => q.id !== item.id));
+              if (item.previewUrl.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
+              clearSavedUploadSession(item.fingerprint);
+              setGeneralError(data.warning || 'Upload blocked: This media matches previously taken-down content.');
             }
+          } catch {
+            // Non-fatal; server-side upload route enforces Layer 1 & Layer 2 unconditionally
           }
-        })();
-      }
+        }
+      })();
     }
   };
 
@@ -314,15 +443,40 @@ export default function UploadPage() {
     setConnectedAlbums((prev) => prev.filter((a) => a.id !== id));
   };
 
+  const cleanupQueueItemResources = (item: QueueItem) => {
+    if (item.previewUrl && item.previewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(item.previewUrl);
+    }
+    clearSavedUploadSession(item.fingerprint);
+    if (item.assetId) {
+      void fetch(`/api/upload?assetId=${encodeURIComponent(item.assetId)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
+    } else if (item.uploadId) {
+      void fetch(`/api/upload/init?uploadId=${encodeURIComponent(item.uploadId)}`, {
+        method: 'DELETE',
+        headers: item.uploadToken ? { 'X-Upload-Token': item.uploadToken } : undefined,
+      }).catch(() => {});
+    }
+  };
+
   const removeQueueItem = (id: string) => {
-    if (uploading) return;
-    setQueue((prev) => {
-      const target = prev.find((item) => item.id === id);
-      if (target?.previewUrl && target.previewUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(target.previewUrl);
-      }
-      return prev.filter((item) => item.id !== id);
-    });
+    if (uploading || retryingItemId) return;
+    const target = queueRef.current.find((item) => item.id === id);
+    if (target) cleanupQueueItemResources(target);
+    queueRef.current = queueRef.current.filter((item) => item.id !== id);
+    setQueue((prev) => prev.filter((item) => item.id !== id));
+    setDuplicateNotice(null);
+  };
+
+  const clearAllQueue = () => {
+    if (uploading || retryingItemId) return;
+    for (const item of queueRef.current) {
+      cleanupQueueItemResources(item);
+    }
+    queueRef.current = [];
+    setQueue([]);
+    setDuplicateNotice(null);
   };
 
   const handleAddExternalLink = () => {
@@ -362,7 +516,7 @@ export default function UploadPage() {
         ? parsed.url
         : '';
       return {
-        id: Math.random().toString(36).substring(2, 9),
+        id: createQueueItemId(),
         displayName: `${parsed.providerLabel} (${parsed.mediaType === 'video' ? 'Embed' : 'Ext Img'})`,
         previewUrl: posterPreview,
         mediaType: parsed.mediaType,
@@ -377,6 +531,7 @@ export default function UploadPage() {
       };
     });
 
+    queueRef.current = [...queueRef.current, ...newQueueItems];
     setQueue((prev) => [...prev, ...newQueueItems]);
     setExternalUrlInput('');
     setExternalPosterFile(null);
@@ -410,101 +565,402 @@ export default function UploadPage() {
     }
   };
 
-  const uploadSingleFile = (
+  const waitForOnline = (timeoutMs = 120_000): Promise<void> => {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined' || navigator.onLine) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        window.removeEventListener('online', onOnline);
+        clearInterval(pollId);
+        clearTimeout(timeoutId);
+      };
+      const onOnline = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        setIsOffline(false);
+        resolve();
+      };
+      const pollId = setInterval(() => {
+        if (navigator.onLine) onOnline();
+      }, 1000);
+      const timeoutId = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('Network stayed offline for too long. Click Retry once reconnected.'));
+      }, timeoutMs);
+      window.addEventListener('online', onOnline);
+    });
+  };
+
+  const fetchJsonWithNetworkRetry = async (
+    url: string,
+    init: RequestInit,
+    itemId: string,
+    maxAttempts = MAX_CHUNK_RETRIES
+  ): Promise<{ status: number; data: Record<string, unknown> }> => {
+    let lastError: Error | null = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setQueue((prev) =>
+          prev.map((q) => (q.id === itemId ? { ...q, status: 'paused', errorMessage: 'Paused offline' } : q))
+        );
+        setUploadProgressText('Connection offline — waiting to resume automatically...');
+        await waitForOnline(120_000);
+        setQueue((prev) =>
+          prev.map((q) => (q.id === itemId ? { ...q, status: 'uploading', errorMessage: undefined } : q))
+        );
+      }
+
+      try {
+        const res = await fetch(url, init);
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        if (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
+          const delay = Math.min(15_000, 800 * Math.pow(1.6, attempt));
+          setUploadProgressText(`Temporary server/network pause (${res.status}). Retrying...`);
+          await new Promise((r) => setTimeout(r, delay));
+          continue;
+        }
+        return { status: res.status, data };
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error('Network connection interrupted.');
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          continue;
+        }
+        const delay = Math.min(15_000, 800 * Math.pow(1.6, attempt));
+        await new Promise((r) => setTimeout(r, delay));
+      }
+    }
+    throw lastError || new Error('Network connection lost. Please retry.');
+  };
+
+  const sendChunkOnce = (
+    chunkBlob: Blob,
+    uploadId: string,
+    uploadToken: string,
+    chunkIndex: number,
+    totalChunks: number,
+    onProgress: (loaded: number, total: number) => void
+  ): Promise<{ status: number; data: Record<string, unknown> }> => {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.timeout = 60_000;
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress(e.loaded, e.total);
+      };
+      xhr.onload = () => {
+        let parsed: Record<string, unknown> = {};
+        try {
+          parsed = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
+        } catch {
+          parsed = {};
+        }
+        resolve({ status: xhr.status, data: parsed });
+      };
+      xhr.onerror = () => reject(new Error('Network error during chunk upload.'));
+      xhr.ontimeout = () => reject(new Error('Chunk upload timed out.'));
+
+      xhr.open('PUT', '/api/upload/chunk');
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('X-Upload-Id', uploadId);
+      xhr.setRequestHeader('X-Upload-Token', uploadToken);
+      xhr.setRequestHeader('X-Chunk-Index', String(chunkIndex));
+      xhr.setRequestHeader('X-Chunk-Total', String(totalChunks));
+      xhr.send(chunkBlob);
+    });
+  };
+
+  const uploadSingleShotFallback = async (
     item: QueueItem,
     albumTitle: string,
     index: number
   ): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      if (!item.file) {
-        reject(new Error('Missing local file.'));
-        return;
-      }
-      const localFile = item.file;
-      const xhr = new XMLHttpRequest();
-      const uploadParams = new URLSearchParams({ albumTitle, index: String(index) });
+    if (!item.file) throw new Error('Missing local file.');
+    const localFile = item.file;
+    const uploadParams = new URLSearchParams({ albumTitle, index: String(index) });
 
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) {
-          const percent = Math.round((e.loaded / e.total) * 100);
+    for (let attempt = 0; attempt < MAX_CHUNK_RETRIES; attempt++) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, status: 'paused', errorMessage: 'Paused offline' } : q))
+        );
+        setUploadProgressText('Connection offline — waiting to resume automatically...');
+        await waitForOnline(120_000);
+        setQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', errorMessage: undefined } : q))
+        );
+      }
+
+      try {
+        const result = await new Promise<{ status: number; data: Record<string, unknown> }>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.timeout = 120_000;
+          xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable) {
+              const percent = Math.round((e.loaded / e.total) * 100);
+              setQueue((prev) =>
+                prev.map((q) => (q.id === item.id ? { ...q, progress: percent } : q))
+              );
+            }
+          };
+          xhr.onload = () => {
+            let parsed: Record<string, unknown> = {};
+            try {
+              parsed = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
+            } catch {
+              parsed = {};
+            }
+            resolve({ status: xhr.status, data: parsed });
+          };
+          xhr.onerror = () => reject(new Error(`Network error uploading "${localFile.name}".`));
+          xhr.ontimeout = () => reject(new Error(`Upload timed out for "${localFile.name}".`));
+          xhr.open('POST', `/api/upload?${uploadParams.toString()}`);
+          xhr.setRequestHeader('Content-Type', inferUploadMimeType(localFile));
+          xhr.setRequestHeader('X-Upload-Name', encodeURIComponent(localFile.name));
+          xhr.send(localFile);
+        });
+
+        if (result.status === 429 || result.status === 502 || result.status === 503 || result.status === 504) {
+          const delay = Math.min(15_000, 1000 * Math.pow(1.6, attempt));
+          setUploadProgressText(`Temporary pause (${result.status}). Retrying "${localFile.name}"...`);
+          await new Promise((r) => setTimeout(r, delay));
+          continue;
+        }
+
+        const asset = result.data.asset as { id?: string } | undefined;
+        if (result.status >= 200 && result.status < 300 && asset?.id) {
           setQueue((prev) =>
-            prev.map((q) => (q.id === item.id ? { ...q, progress: percent } : q))
+            prev.map((q) =>
+              q.id === item.id ? { ...q, status: 'completed', progress: 100, assetId: asset.id, errorMessage: undefined } : q
+            )
+          );
+          return asset.id;
+        }
+
+        const msg = (result.data.error as string) || `Upload failed with HTTP ${result.status}`;
+        setQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, status: 'error', errorMessage: msg } : q))
+        );
+        throw new Error(msg);
+      } catch (err) {
+        if (err instanceof Error && !err.message.startsWith('Network error') && !err.message.startsWith('Upload timed out')) {
+          throw err;
+        }
+        if (attempt >= MAX_CHUNK_RETRIES - 1) {
+          const msg = err instanceof Error ? err.message : 'Network connection lost.';
+          setQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, status: 'error', errorMessage: msg } : q))
+          );
+          throw new Error(msg);
+        }
+        const delay = Math.min(15_000, 800 * Math.pow(1.6, attempt));
+        await new Promise((r) => setTimeout(r, delay));
+      }
+    }
+    throw new Error(`Failed to upload "${localFile.name}" after retries.`);
+  };
+
+  const uploadSingleFile = async (
+    item: QueueItem,
+    albumTitle: string,
+    index: number
+  ): Promise<string> => {
+    if (item.status === 'completed' && item.assetId) {
+      return item.assetId;
+    }
+    if (!item.file) {
+      throw new Error('Missing local file.');
+    }
+    const localFile = item.file;
+    const savedSession = item.uploadId && item.uploadToken
+      ? { uploadId: item.uploadId, uploadToken: item.uploadToken }
+      : loadSavedUploadSession(item.fingerprint);
+
+    const initRes = await fetchJsonWithNetworkRetry(
+      '/api/upload/init',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: localFile.name,
+          mimeType: inferUploadMimeType(localFile),
+          fileSize: localFile.size,
+          fingerprint: item.fingerprint,
+          sha256: item.sha256,
+          albumTitle,
+          index,
+          uploadId: savedSession?.uploadId,
+          uploadToken: savedSession?.uploadToken,
+        }),
+      },
+      item.id
+    );
+
+    if (initRes.status === 404 || initRes.status === 501) {
+      return uploadSingleShotFallback(item, albumTitle, index);
+    }
+
+    if (initRes.status < 200 || initRes.status >= 300) {
+      const msg = (initRes.data.error as string) || `Failed to initialize upload (HTTP ${initRes.status})`;
+      setQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, status: 'error', errorMessage: msg } : q))
+      );
+      throw new Error(msg);
+    }
+
+    const immediateAsset = initRes.data.asset as { id?: string } | undefined;
+    if (immediateAsset?.id) {
+      clearSavedUploadSession(item.fingerprint);
+      setQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id
+            ? { ...q, status: 'completed', progress: 100, assetId: immediateAsset.id, uploadId: undefined, uploadToken: undefined, errorMessage: undefined }
+            : q
+        )
+      );
+      return immediateAsset.id;
+    }
+
+    const uploadId = initRes.data.uploadId as string;
+    const uploadToken = initRes.data.uploadToken as string;
+    const chunkSize = Number(initRes.data.chunkSize || CHUNK_SIZE_BYTES);
+    const totalChunks = Number(initRes.data.totalChunks || Math.max(1, Math.ceil(localFile.size / chunkSize)));
+    const uploadedChunks = new Set<number>(
+      Array.isArray(initRes.data.uploadedChunks) ? (initRes.data.uploadedChunks as number[]) : []
+    );
+
+    if (!uploadId || !uploadToken) {
+      throw new Error('Invalid chunk upload initialization response.');
+    }
+
+    saveUploadSession(item.fingerprint, uploadId, uploadToken);
+    setQueue((prev) =>
+      prev.map((q) => (q.id === item.id ? { ...q, uploadId, uploadToken } : q))
+    );
+
+    for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+      if (uploadedChunks.has(chunkIdx)) {
+        const pct = Math.min(92, Math.round(((chunkIdx + 1) / totalChunks) * 92));
+        setQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, progress: Math.max(q.progress, pct) } : q))
+        );
+        continue;
+      }
+
+      const start = chunkIdx * chunkSize;
+      const end = Math.min(localFile.size, start + chunkSize);
+      const chunkBlob = localFile.slice(start, end);
+
+      let chunkDone = false;
+      let lastChunkErr: Error | null = null;
+      for (let attempt = 0; attempt < MAX_CHUNK_RETRIES; attempt++) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          setQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, status: 'paused', errorMessage: 'Paused offline' } : q))
+          );
+          setUploadProgressText(`Offline — paused "${localFile.name}" at chunk ${chunkIdx + 1}/${totalChunks}`);
+          await waitForOnline(120_000);
+          setQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', errorMessage: undefined } : q))
           );
         }
-      };
 
-      xhr.onload = () => {
-        if (xhr.status === 429) {
-          const attempts = (item as QueueItem & { _retries?: number })._retries ?? 0;
-          if (attempts >= 5) {
-            setQueue((prev) =>
-              prev.map((q) => (q.id === item.id ? { ...q, status: 'error', errorMessage: 'Rate limit exceeded. Please retry later.' } : q))
-            );
-            reject(new Error('Rate limit exceeded after multiple retries.'));
-            return;
-          }
-          (item as QueueItem & { _retries?: number })._retries = attempts + 1;
-          setUploadProgressText(`Rate limit pause: retrying file ${index} of ${queue.length} in 2.5 seconds...`);
-          setTimeout(() => {
-            uploadSingleFile(item, albumTitle, index).then(resolve).catch(reject);
-          }, 2500);
-          return;
-        }
-
-        if (xhr.status >= 200 && xhr.status < 300) {
-          try {
-            const res = JSON.parse(xhr.responseText);
-            if (res.asset?.id) {
+        try {
+          const chunkRes = await sendChunkOnce(
+            chunkBlob,
+            uploadId,
+            uploadToken,
+            chunkIdx,
+            totalChunks,
+            (loaded, total) => {
+              const frac = total > 0 ? loaded / total : 0;
+              const pct = Math.min(92, Math.round(((chunkIdx + frac) / totalChunks) * 92));
               setQueue((prev) =>
-                prev.map((q) =>
-                  q.id === item.id ? { ...q, status: 'completed', progress: 100, assetId: res.asset.id } : q
-                )
+                prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q))
               );
-              resolve(res.asset.id);
-            } else {
-              setQueue((prev) =>
-                prev.map((q) =>
-                  q.id === item.id ? { ...q, status: 'error', errorMessage: res.error || 'Missing asset ID.' } : q
-                )
-              );
-              reject(new Error(res.error || 'Failed to receive asset ID.'));
             }
-          } catch {
-            setQueue((prev) =>
-              prev.map((q) => (q.id === item.id ? { ...q, status: 'error' } : q))
-            );
-            reject(new Error('Invalid response parsing JSON.'));
+          );
+
+          if (chunkRes.status >= 200 && chunkRes.status < 300) {
+            chunkDone = true;
+            break;
           }
-        } else {
-          try {
-            const res = JSON.parse(xhr.responseText);
-            setQueue((prev) =>
-              prev.map((q) =>
-                q.id === item.id ? { ...q, status: 'error', errorMessage: res.error || `HTTP ${xhr.status}` } : q
-              )
-            );
-            reject(new Error(res.error || `Upload failed with HTTP ${xhr.status}`));
-          } catch {
-            setQueue((prev) =>
-              prev.map((q) => (q.id === item.id ? { ...q, status: 'error' } : q))
-            );
-            reject(new Error(`Upload failed with HTTP ${xhr.status}`));
+
+          if (chunkRes.status === 429 || chunkRes.status === 502 || chunkRes.status === 503 || chunkRes.status === 504) {
+            const delay = Math.min(15_000, 800 * Math.pow(1.6, attempt));
+            setUploadProgressText(`Retrying chunk ${chunkIdx + 1}/${totalChunks} for "${localFile.name}"...`);
+            await new Promise((r) => setTimeout(r, delay));
+            continue;
           }
+
+          const msg = (chunkRes.data.error as string) || `Chunk ${chunkIdx + 1} failed (HTTP ${chunkRes.status})`;
+          setQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, status: 'error', errorMessage: msg } : q))
+          );
+          throw new Error(msg);
+        } catch (err) {
+          if (err instanceof Error && !err.message.includes('Network error') && !err.message.includes('timed out')) {
+            throw err;
+          }
+          lastChunkErr = err instanceof Error ? err : new Error('Network connection lost.');
+          const delay = Math.min(15_000, 800 * Math.pow(1.6, attempt));
+          setUploadProgressText(`Reconnecting chunk ${chunkIdx + 1}/${totalChunks} for "${localFile.name}"...`);
+          await new Promise((r) => setTimeout(r, delay));
         }
-      };
+      }
 
-      xhr.onerror = () => {
+      if (!chunkDone) {
+        const msg = lastChunkErr?.message || `Failed to upload chunk ${chunkIdx + 1}/${totalChunks}.`;
         setQueue((prev) =>
-          prev.map((q) => (q.id === item.id ? { ...q, status: 'error', errorMessage: 'Network connection lost.' } : q))
+          prev.map((q) => (q.id === item.id ? { ...q, status: 'error', errorMessage: msg } : q))
         );
-        reject(new Error(`Network error uploading "${localFile.name}".`));
-      };
+        throw new Error(msg);
+      }
+    }
 
-      xhr.open('POST', `/api/upload?${uploadParams.toString()}`);
-      xhr.setRequestHeader('Content-Type', localFile.type || 'application/octet-stream');
-      xhr.setRequestHeader('X-Upload-Name', encodeURIComponent(localFile.name));
-      xhr.send(localFile);
-    });
+    setQueue((prev) =>
+      prev.map((q) => (q.id === item.id ? { ...q, progress: 95 } : q))
+    );
+
+    const finRes = await fetchJsonWithNetworkRetry(
+      '/api/upload/finalize',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uploadId, uploadToken, albumTitle, index }),
+      },
+      item.id
+    );
+
+    const finAsset = finRes.data.asset as { id?: string } | undefined;
+    if (finRes.status < 200 || finRes.status >= 300 || !finAsset?.id) {
+      const msg = (finRes.data.error as string) || `Finalizing upload failed (HTTP ${finRes.status})`;
+      setQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, status: 'error', errorMessage: msg } : q))
+      );
+      throw new Error(msg);
+    }
+
+    clearSavedUploadSession(item.fingerprint);
+    setQueue((prev) =>
+      prev.map((q) =>
+        q.id === item.id
+          ? {
+              ...q,
+              status: 'completed',
+              progress: 100,
+              assetId: finAsset.id,
+              uploadId: undefined,
+              uploadToken: undefined,
+              errorMessage: undefined,
+            }
+          : q
+      )
+    );
+    return finAsset.id;
   };
 
   const uploadExternalItem = async (item: QueueItem): Promise<string> => {
@@ -549,6 +1005,32 @@ export default function UploadPage() {
     return data.asset.id;
   };
 
+  const retryQueueItem = async (itemId: string) => {
+    if (uploading || retryingItemId) return;
+    const idx = queueRef.current.findIndex((q) => q.id === itemId);
+    if (idx === -1) return;
+    const target = queueRef.current[idx];
+    if (target.status === 'completed' && target.assetId) return;
+
+    setGeneralError(null);
+    setRetryingItemId(itemId);
+    setQueue((prev) =>
+      prev.map((q) => (q.id === itemId ? { ...q, status: 'uploading', errorMessage: undefined } : q))
+    );
+    try {
+      const albumTitle = title.trim() || 'Album';
+      if (target.sourceType === 'upload') {
+        await uploadSingleFile(target, albumTitle, idx + 1);
+      } else {
+        await uploadExternalItem(target);
+      }
+    } catch (err) {
+      setGeneralError(err instanceof Error ? err.message : 'Retry failed.');
+    } finally {
+      setRetryingItemId(null);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setGeneralError(null);
@@ -558,17 +1040,9 @@ export default function UploadPage() {
       return;
     }
 
-    if (queue.length === 0) {
+    const currentQueue = queueRef.current;
+    if (currentQueue.length === 0) {
       setGeneralError('Please select at least one image or video to upload.');
-      return;
-    }
-
-    if (albumType === 'pics_only' && queue.some((q) => q.mediaType === 'video')) {
-      setGeneralError('Photos Only albums cannot contain video files. Remove videos or switch Album Type to Combined.');
-      return;
-    }
-    if (albumType === 'vids_only' && queue.some((q) => q.mediaType === 'image')) {
-      setGeneralError('Videos Only albums cannot contain image files. Remove images or switch Album Type to Combined.');
       return;
     }
 
@@ -578,57 +1052,71 @@ export default function UploadPage() {
     }
 
     if (visibility === 'private') {
-      if (!/^\d{6,}$/.test(pin.trim())) {
-        setGeneralError('Private album PIN must contain at least 6 numeric digits.');
+      if (!/^\d{4,12}$/.test(pin.trim())) {
+        setGeneralError('Private album PIN must be 4–12 numeric digits.');
         return;
       }
     }
 
     setUploading(true);
     setOverallProgress(5);
-    setUploadProgressText('Preparing files and starting uploads...');
+    setUploadProgressText('Preparing files and resuming uploads...');
 
-    // Reset status of queue items
-    setQueue((prev) => prev.map((q) => ({ ...q, status: 'idle', progress: 0, errorMessage: undefined })));
+    // Preserve already-completed items instead of resetting them
+    setQueue((prev) =>
+      prev.map((q) =>
+        q.status === 'completed' && q.assetId
+          ? q
+          : { ...q, status: 'idle', errorMessage: undefined }
+      )
+    );
 
     try {
       const assetIds: string[] = [];
 
-      // Step 1: Sequential upload with individual progress feedback
-      // Enforce ATOMIC ALL-OR-NOTHING: If any item fails, halt immediately and abort.
-      for (let i = 0; i < queue.length; i++) {
-        const item = queue[i];
+      // Step 1: Sequential resilient upload (skipping items already completed)
+      for (let i = 0; i < currentQueue.length; i++) {
+        const latestItem = queueRef.current[i] || currentQueue[i];
+        if (latestItem.status === 'completed' && latestItem.assetId) {
+          assetIds.push(latestItem.assetId);
+          setOverallProgress(Math.round(((i + 1) / currentQueue.length) * 85));
+          continue;
+        }
+
         setQueue((prev) =>
-          prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading' } : q))
+          prev.map((q) => (q.id === latestItem.id ? { ...q, status: 'uploading', errorMessage: undefined } : q))
         );
 
-        setUploadProgressText(`Processing item ${i + 1} of ${queue.length}: ${item.displayName}`);
+        setUploadProgressText(`Processing item ${i + 1} of ${currentQueue.length}: ${latestItem.displayName}`);
 
         const assetId =
-          item.sourceType === 'upload'
-            ? await uploadSingleFile(item, title.trim(), i + 1)
-            : await uploadExternalItem(item);
+          latestItem.sourceType === 'upload'
+            ? await uploadSingleFile(latestItem, title.trim(), i + 1)
+            : await uploadExternalItem(latestItem);
         assetIds.push(assetId);
 
-        const currentOverall = Math.round(((i + 1) / queue.length) * 85);
+        const currentOverall = Math.round(((i + 1) / currentQueue.length) * 85);
         setOverallProgress(currentOverall);
       }
 
-      // Step 2: Create Album only after 100% of files have uploaded without bottlenecks
+      // Step 2: Create Album only after 100% of files have uploaded cleanly
       setOverallProgress(90);
       setUploadProgressText('All files verified. Creating album record in database...');
 
       const pendingTag = customTagInput.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
       const finalTags = Array.from(new Set([...selectedTags, ...(pendingTag ? [pendingTag] : [])]));
+      const uniqueAssetIds = Array.from(new Set(assetIds));
 
       const albumPayload = {
         title: title.trim(),
         description: description.trim() || undefined,
-        type: albumType,
         visibility,
         pin: visibility === 'private' ? pin.trim() : undefined,
         autoDelete,
-        assetIds,
+        autoDeleteMinutes: autoDelete
+          ? Math.min(1440, Math.max(5, autoDeleteHours * 60 + autoDeleteMins))
+          : undefined,
+        assetIds: uniqueAssetIds,
         tags: finalTags,
         connectedAlbumIds: connectedAlbums.map((a) => a.id),
       };
@@ -645,6 +1133,10 @@ export default function UploadPage() {
         throw new Error(albumData.error || 'Failed to create album record.');
       }
 
+      for (const item of queueRef.current) {
+        clearSavedUploadSession(item.fingerprint);
+      }
+
       setOverallProgress(100);
       setUploadProgressText('Album published successfully!');
 
@@ -657,7 +1149,7 @@ export default function UploadPage() {
       }
     } catch (err: unknown) {
       console.error('Upload halted:', err);
-      setGeneralError((err as Error).message || 'An error occurred during upload. Album creation was aborted to prevent corrupt data.');
+      setGeneralError((err as Error).message || 'An error occurred during upload. Completed files were preserved—click Retry to continue.');
       setUploading(false);
     }
   };
@@ -702,51 +1194,37 @@ export default function UploadPage() {
 
   return (
     <div className="min-h-screen bg-[#0a0a0d] text-white py-4 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-7xl mx-auto space-y-3.5">
-        {/* Compact Uploader Status Bar */}
-        <div className="px-4 py-2.5 rounded-2xl bg-[#121216] border border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-pink-500/15 border border-pink-500/30 flex items-center justify-center text-pink-400 shrink-0">
-              {isGuest ? <User className="w-4 h-4" /> : <Check className="w-4 h-4 text-emerald-400" />}
+      <div className="max-w-7xl mx-auto space-y-2.5">
+        {/* Minimal Creator / Anonymous Pill */}
+        <div className="px-3.5 py-2 rounded-xl bg-[#121216] border border-zinc-800/80 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-pink-500/15 border border-pink-500/30 flex items-center justify-center text-pink-400 shrink-0">
+              {isGuest ? <User className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5 text-emerald-400" />}
             </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-sm font-bold text-white">
-                  {isGuest ? 'Anonymous Guest Upload' : `Creator: @${currentUser.username}`}
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                    isGuest
-                      ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                      : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                  }`}
-                >
-                  {isGuest ? 'Pre-Mod Quarantine' : '2-Min Staging Buffer'}
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-400 mt-0.5">
-                {isGuest
-                  ? '500 MB max • 5 uploads/24h • Claim token issued upon upload completion'
-                  : 'Instant profile visibility • 2-minute staging buffer before public discovery'}
-              </p>
-            </div>
+            <span className="text-xs font-bold text-white truncate">
+              {isGuest ? 'Anonymous' : `@${currentUser.username}`}
+            </span>
           </div>
 
-          <div className="flex items-center gap-2 self-start sm:self-center">
-            {isGuest ? (
-              <Link
-                href="/profile"
-                className="px-3.5 py-1.5 rounded-full bg-zinc-900 hover:bg-zinc-800 text-xs font-semibold text-zinc-200 border border-zinc-800 transition-colors"
-              >
-                Sign In to Claim
-              </Link>
-            ) : (
-              <span className="text-[11px] text-zinc-500 font-mono">
-                Safe Harbor § 2257 Verified
-              </span>
-            )}
-          </div>
+          {isGuest && (
+            <Link
+              href="/profile"
+              className="px-3 py-1 rounded-full bg-zinc-900 hover:bg-zinc-800 text-[11px] font-semibold text-zinc-200 border border-zinc-800 transition-colors shrink-0"
+            >
+              Sign In
+            </Link>
+          )}
         </div>
+
+        {/* Offline Banner */}
+        {isOffline && (
+          <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs flex items-center gap-2.5 shadow-md">
+            <WifiOff className="w-4 h-4 shrink-0 text-amber-400" />
+            <span className="font-medium">
+              Network offline — active uploads will pause and automatically resume when your connection returns.
+            </span>
+          </div>
+        )}
 
         {/* General Error Banner */}
         {generalError && (
@@ -758,55 +1236,46 @@ export default function UploadPage() {
 
         {/* Two-Column Studio Layout */}
         <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-[1fr_370px] gap-4 lg:gap-5 items-start">
-          {/* LEFT COLUMN: UPLOAD Card */}
-          <div className="rounded-2xl bg-[#121216] border border-zinc-800/80 p-4 space-y-3 shadow-xl">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-3">
-                <h1 className="text-xs font-black text-pink-400 uppercase tracking-widest">
-                  UPLOAD
-                </h1>
-                {/* Sliding Toggle: Direct Upload vs Embedded Upload */}
-                <div
-                  role="tablist"
-                  aria-label="Upload method"
-                  className="relative grid grid-cols-2 p-0.5 rounded-xl bg-[#0d0d11] border border-zinc-800 w-56 sm:w-64"
+          {/* LEFT COLUMN: Media Source Card */}
+          <div className="rounded-2xl bg-[#121216] border border-zinc-800/80 p-3.5 sm:p-4 space-y-2.5 shadow-xl">
+            <div className="flex items-center justify-between gap-2">
+              {/* Sliding Toggle: Direct Upload vs Embedded Upload */}
+              <div
+                role="tablist"
+                aria-label="Upload method"
+                className="relative grid grid-cols-2 p-0.5 rounded-xl bg-[#0d0d11] border border-zinc-800 w-56 sm:w-64"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-lg bg-[#ec4899] shadow-md transition-transform duration-200 ease-out ${
+                    uploadSourceTab === 'embed' ? 'translate-x-full' : 'translate-x-0'
+                  }`}
+                />
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={uploadSourceTab === 'direct'}
+                  onClick={() => setUploadSourceTab('direct')}
+                  className={`relative z-10 flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-bold transition-colors cursor-pointer ${
+                    uploadSourceTab === 'direct' ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
                 >
-                  <span
-                    aria-hidden="true"
-                    className={`absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-lg bg-[#ec4899] shadow-md transition-transform duration-200 ease-out ${
-                      uploadSourceTab === 'embed' ? 'translate-x-full' : 'translate-x-0'
-                    }`}
-                  />
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={uploadSourceTab === 'direct'}
-                    onClick={() => setUploadSourceTab('direct')}
-                    className={`relative z-10 flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-bold transition-colors cursor-pointer ${
-                      uploadSourceTab === 'direct' ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <UploadCloud className="w-3.5 h-3.5" />
-                    <span>Direct</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={uploadSourceTab === 'embed'}
-                    onClick={() => setUploadSourceTab('embed')}
-                    className={`relative z-10 flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-bold transition-colors cursor-pointer ${
-                      uploadSourceTab === 'embed' ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <Link2 className="w-3.5 h-3.5" />
-                    <span>Embedded</span>
-                  </button>
-                </div>
+                  <UploadCloud className="w-3.5 h-3.5" />
+                  <span>Direct</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={uploadSourceTab === 'embed'}
+                  onClick={() => setUploadSourceTab('embed')}
+                  className={`relative z-10 flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-bold transition-colors cursor-pointer ${
+                    uploadSourceTab === 'embed' ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>Embedded</span>
+                </button>
               </div>
-
-              <span className="px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-[11px] font-semibold text-zinc-400">
-                {queue.length} / 200 ready {queue.length > 0 ? `(${totalMB} MB${isGuest ? ` / ${guestMaxMB} MB` : ''})` : ''}
-              </span>
             </div>
 
             {/* Compact Guidelines Strip */}
@@ -969,10 +1438,10 @@ export default function UploadPage() {
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-zinc-400 pb-1">
                   <span className="font-semibold text-white">Queued Media ({queue.length} / 200)</span>
-                  {!uploading && (
+                  {!uploading && !retryingItemId && (
                     <button
                       type="button"
-                      onClick={() => setQueue([])}
+                      onClick={clearAllQueue}
                       className="text-[11px] text-pink-400 hover:text-pink-300 cursor-pointer"
                     >
                       Clear All
@@ -980,7 +1449,7 @@ export default function UploadPage() {
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 max-h-96 overflow-y-auto pr-1">
+                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2 max-h-80 overflow-y-auto pr-1">
                   {queue.map((item, idx) => {
                     const itemSizeMB = (item.fileSize / (1024 * 1024)).toFixed(1);
                     const pct = item.status === 'completed' ? 100 : item.progress;
@@ -1052,7 +1521,7 @@ export default function UploadPage() {
                         </div>
 
                         {/* File Info & Per-Item Progress Bar */}
-                        <div className="p-2 space-y-1.5">
+                        <div className="p-1.5 space-y-1">
                           <div className="flex items-center justify-between gap-1 text-[11px]">
                             <span className="font-medium text-white truncate">{item.displayName}</span>
                             <span className="text-[10px] text-zinc-500 font-mono shrink-0">
@@ -1073,28 +1542,45 @@ export default function UploadPage() {
                             />
                           </div>
 
-                          <div className="flex items-center justify-between text-[10px] font-mono">
+                          <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
                             <span
-                              className={
+                              className={`truncate ${
                                 item.status === 'error'
                                   ? 'text-pink-400'
+                                  : item.status === 'paused'
+                                  ? 'text-amber-300'
                                   : item.status === 'completed'
                                   ? 'text-emerald-400'
                                   : item.status === 'uploading'
                                   ? 'text-pink-300'
                                   : 'text-zinc-500'
-                              }
+                              }`}
+                              title={item.errorMessage || undefined}
                             >
                               {item.status === 'completed'
                                 ? 'Uploaded'
+                                : item.status === 'paused'
+                                ? 'Paused (offline)'
                                 : item.status === 'error'
                                 ? item.errorMessage || 'Failed'
                                 : item.status === 'uploading'
                                 ? `Uploading ${pct}%`
                                 : 'Ready'}
                             </span>
-                            {item.status === 'completed' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
-                            {item.status === 'error' && <AlertTriangle className="w-3.5 h-3.5 text-pink-400" />}
+                            {item.status === 'completed' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                            {item.status === 'error' && !uploading && (
+                              <button
+                                type="button"
+                                onClick={() => void retryQueueItem(item.id)}
+                                disabled={Boolean(retryingItemId)}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-pink-600 hover:bg-pink-500 text-white font-sans font-bold text-[9px] cursor-pointer shrink-0 disabled:opacity-50"
+                                title="Retry this file without re-uploading completed files"
+                              >
+                                <RotateCw className={`w-2.5 h-2.5 ${retryingItemId === item.id ? 'animate-spin' : ''}`} />
+                                <span>Retry</span>
+                              </button>
+                            )}
+                            {item.status === 'error' && uploading && <AlertTriangle className="w-3.5 h-3.5 text-pink-400 shrink-0" />}
                           </div>
                         </div>
                       </div>
@@ -1104,24 +1590,6 @@ export default function UploadPage() {
               </div>
             )}
 
-            {/* Primary Upload CTA Button matching Reference */}
-            <button
-              type="submit"
-              disabled={uploading || queue.length === 0}
-              className="w-full py-3.5 rounded-xl bg-[#ec4899] hover:bg-pink-500 disabled:opacity-40 disabled:hover:bg-[#ec4899] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-pink-950/50 transition-all cursor-pointer disabled:cursor-not-allowed"
-            >
-              {uploading ? (
-                <>
-                  <div className="w-4 h-4 border-2 border-white/25 border-t-white rounded-full animate-spin" />
-                  <span>Uploading ({overallProgress}%)</span>
-                </>
-              ) : (
-                <>
-                  <UploadCloud className="w-4 h-4" />
-                  <span>{queue.length > 0 ? `Upload ${queue.length} ${queue.length === 1 ? 'file' : 'files'}` : 'Upload files'}</span>
-                </>
-              )}
-            </button>
           </div>
 
           {/* RIGHT COLUMN: ALBUM DETAILS Card */}
@@ -1173,101 +1641,175 @@ export default function UploadPage() {
               />
             </div>
 
-            {/* Privacy Switches */}
+            {/* Privacy & Auto-Delete Side-by-Side */}
             <div className="space-y-2.5 pt-1">
-              <span className="text-xs font-semibold text-zinc-200 block">Privacy</span>
+              <span className="text-xs font-semibold text-zinc-200 block">Privacy &amp; Timer</span>
 
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={visibility === 'private'}
-                    onClick={() => setVisibility(visibility === 'private' ? 'public' : 'private')}
-                    className={`w-9 h-5 rounded-full transition-colors p-0.5 cursor-pointer ${
-                      visibility === 'private' ? 'bg-[#ec4899]' : 'bg-zinc-700'
-                    }`}
-                  >
-                    <span
-                      className={`block w-4 h-4 rounded-full bg-white transition-transform ${
-                        visibility === 'private' ? 'translate-x-4' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                  <span className="text-xs text-zinc-200 font-medium">Private album</span>
-                </div>
-                <Lock className="w-3.5 h-3.5 text-zinc-500" />
-              </div>
-              <p className="text-[10px] text-zinc-500">
-                Note: to set a PIN, enable Private album first.
-              </p>
-
-              {visibility === 'private' && (
-                <input
-                  type="password"
-                  maxLength={12}
-                  placeholder="Enter 6-digit numeric PIN"
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-                  className="w-full px-3.5 py-2 rounded-xl bg-[#18181d] border border-pink-500/50 text-xs font-mono text-white outline-none focus:ring-1 focus:ring-pink-500"
-                />
-              )}
-
-              <div className="flex items-center justify-between pt-1">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={autoDelete}
-                    onClick={() => setAutoDelete(!autoDelete)}
-                    className={`w-9 h-5 rounded-full transition-colors p-0.5 cursor-pointer ${
-                      autoDelete ? 'bg-[#ec4899]' : 'bg-zinc-700'
-                    }`}
-                  >
-                    <span
-                      className={`block w-4 h-4 rounded-full bg-white transition-transform ${
-                        autoDelete ? 'translate-x-4' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                  <span className="text-xs text-zinc-200 font-medium">Auto delete (24h)</span>
-                </div>
-                <Clock className="w-3.5 h-3.5 text-zinc-500" />
-              </div>
-            </div>
-
-            {/* Format / Category Chips */}
-            <div className="space-y-2 pt-1">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-zinc-200">Content Format</span>
-                <span className="text-[10px] text-zinc-500">pick one</span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {(
-                  [
-                    { id: 'combined', label: 'Combined' },
-                    { id: 'pics_only', label: 'Photos Only' },
-                    { id: 'vids_only', label: 'Videos Only' },
-                  ] as const
-                ).map((opt) => {
-                  const active = albumType === opt.id;
-                  return (
+              <div className="grid grid-cols-2 gap-2">
+                <div className="flex items-center justify-between px-2.5 py-2 rounded-xl bg-[#18181d] border border-zinc-800">
+                  <div className="flex items-center gap-2 min-w-0">
                     <button
                       type="button"
-                      key={opt.id}
-                      onClick={() => setAlbumType(opt.id)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all cursor-pointer ${
-                        active
-                          ? 'bg-pink-500/15 border-pink-500/70 text-white'
-                          : 'bg-[#18181d] border-zinc-800 text-zinc-400 hover:text-white'
+                      role="switch"
+                      aria-checked={visibility === 'private'}
+                      onClick={() => setVisibility(visibility === 'private' ? 'public' : 'private')}
+                      className={`w-8 h-4.5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                        visibility === 'private' ? 'bg-[#ec4899]' : 'bg-zinc-700'
                       }`}
                     >
-                      <span className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-[#ec4899]' : 'bg-zinc-600'}`} />
-                      <span>{opt.label}</span>
+                      <span
+                        className={`block w-3.5 h-3.5 rounded-full bg-white transition-transform ${
+                          visibility === 'private' ? 'translate-x-3.5' : 'translate-x-0'
+                        }`}
+                      />
                     </button>
-                  );
-                })}
+                    <span className="text-[11px] text-zinc-200 font-medium truncate">Private</span>
+                  </div>
+                  <Lock className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                </div>
+
+                <div className="flex items-center justify-between px-2.5 py-2 rounded-xl bg-[#18181d] border border-zinc-800">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autoDelete}
+                      onClick={() => setAutoDelete(!autoDelete)}
+                      className={`w-8 h-4.5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                        autoDelete ? 'bg-[#ec4899]' : 'bg-zinc-700'
+                      }`}
+                    >
+                      <span
+                        className={`block w-3.5 h-3.5 rounded-full bg-white transition-transform ${
+                          autoDelete ? 'translate-x-3.5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                    <span className="text-[11px] text-zinc-200 font-medium truncate">Auto delete</span>
+                  </div>
+                  <Clock className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                </div>
               </div>
+
+              {visibility === 'private' && (
+                <div className="space-y-1">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    minLength={4}
+                    maxLength={12}
+                    pattern="\d{4,12}"
+                    placeholder="Enter 4–12 digit PIN"
+                    aria-label="Private album 4 to 12 digit PIN"
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 12))}
+                    className="w-full px-3.5 py-2 rounded-xl bg-[#18181d] border border-pink-500/50 text-xs font-mono text-white outline-none focus:ring-1 focus:ring-pink-500"
+                  />
+                  <p className="text-[10px] text-zinc-400">4–12 digit numeric PIN required to unlock</p>
+                </div>
+              )}
+
+              {autoDelete && (
+                <div className="p-3 rounded-xl bg-[#18181d] border border-pink-500/35 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-zinc-300">Auto-Delete Timer</span>
+                    <span className="text-xs font-mono font-bold text-pink-300">
+                      {String(autoDeleteHours).padStart(2, '0')}h : {String(autoDeleteMins).padStart(2, '0')}m
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {/* Hours numeric input with increment/decrement arrows */}
+                    <div className="space-y-1">
+                      <span className="text-[10px] text-zinc-400 block">Hours (0–24)</span>
+                      <div className="flex items-center rounded-xl bg-[#0d0d11] border border-zinc-800 overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => stepAutoDeleteHours(-1)}
+                          disabled={autoDeleteHours <= 0}
+                          aria-label="Decrease hours"
+                          className="px-2 py-1.5 text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                        >
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        </button>
+                        <input
+                          type="number"
+                          min={0}
+                          max={24}
+                          aria-label="Auto-delete hours"
+                          value={autoDeleteHours}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw === '') {
+                              setAutoDeleteHours(0);
+                              return;
+                            }
+                            const h = Math.min(24, Math.max(0, Math.trunc(Number(raw) || 0)));
+                            setAutoDeleteHours(h);
+                            if (h >= 24) setAutoDeleteMins(0);
+                          }}
+                          onBlur={() => applyAutoDeleteTime(autoDeleteHours, autoDeleteMins)}
+                          className="w-full py-1.5 bg-transparent text-center text-xs font-mono font-bold text-white outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => stepAutoDeleteHours(1)}
+                          disabled={autoDeleteHours >= 24}
+                          aria-label="Increase hours"
+                          className="px-2 py-1.5 text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                        >
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Minutes numeric input with increment/decrement arrows */}
+                    <div className="space-y-1">
+                      <span className="text-[10px] text-zinc-400 block">Minutes (0–59)</span>
+                      <div className="flex items-center rounded-xl bg-[#0d0d11] border border-zinc-800 overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => stepAutoDeleteMins(-1)}
+                          disabled={autoDeleteHours === 0 && autoDeleteMins <= 5}
+                          aria-label="Decrease minutes"
+                          className="px-2 py-1.5 text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                        >
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        </button>
+                        <input
+                          type="number"
+                          min={0}
+                          max={59}
+                          disabled={autoDeleteHours >= 24}
+                          aria-label="Auto-delete minutes"
+                          value={autoDeleteMins}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw === '') {
+                              setAutoDeleteMins(0);
+                              return;
+                            }
+                            const m = Math.min(59, Math.max(0, Math.trunc(Number(raw) || 0)));
+                            setAutoDeleteMins(autoDeleteHours >= 24 ? 0 : m);
+                          }}
+                          onBlur={() => applyAutoDeleteTime(autoDeleteHours, autoDeleteMins)}
+                          className="w-full py-1.5 bg-transparent text-center text-xs font-mono font-bold text-white outline-none disabled:opacity-40 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => stepAutoDeleteMins(1)}
+                          disabled={autoDeleteHours >= 24}
+                          aria-label="Increase minutes"
+                          className="px-2 py-1.5 text-zinc-300 hover:text-white hover:bg-zinc-800 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                        >
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-zinc-400">Min 5m · Max 24h (moves to Recycle Bin on expiry)</p>
+                </div>
+              )}
             </div>
 
             {/* Tags */}
@@ -1423,13 +1965,24 @@ export default function UploadPage() {
               )}
             </div>
 
-            {/* Bottom Compliance Warning Box matching Reference */}
-            <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 p-3 text-[11px] text-amber-200/90 flex items-start gap-2 leading-relaxed">
-              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-              <span>
-                <strong className="font-bold text-amber-300">Fake or morphed content is strictly prohibited</strong> and removed immediately. Upload 18+ consensual content only.
-              </span>
-            </div>
+            {/* Primary Upload CTA at the end so Album Details are reviewed first */}
+            <button
+              type="submit"
+              disabled={uploading || queue.length === 0}
+              className="w-full py-3.5 rounded-xl bg-[#ec4899] hover:bg-pink-500 disabled:opacity-40 disabled:hover:bg-[#ec4899] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-pink-950/50 transition-all cursor-pointer disabled:cursor-not-allowed"
+            >
+              {uploading ? (
+                <>
+                  <div className="w-4 h-4 border-2 border-white/25 border-t-white rounded-full animate-spin" />
+                  <span>Uploading ({overallProgress}%)</span>
+                </>
+              ) : (
+                <>
+                  <UploadCloud className="w-4 h-4" />
+                  <span>{queue.length > 0 ? `Upload ${queue.length} ${queue.length === 1 ? 'file' : 'files'}` : 'Upload files'}</span>
+                </>
+              )}
+            </button>
           </div>
         </form>
       </div>

@@ -2,14 +2,14 @@ import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { db, ensureDbInitialized } from '@/db';
 import { chatMessages } from '@/db/schema';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { getCurrentUser } from '@/lib/auth';
 
 const VALID_TOPICS = new Set(['general', 'urgent_abuse', 'moderation']);
 
 export async function POST(request: Request) {
   try {
-    const rateLimit = checkRateLimit(request, 'dmca');
+    const rateLimit = await checkRateLimitAsync(request, 'dmca');
     if (!rateLimit.success) {
       return createRateLimitResponse(rateLimit);
     }

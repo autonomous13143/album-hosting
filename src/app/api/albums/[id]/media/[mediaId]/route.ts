@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { albums, mediaAssets, albumItems, posts } from '@/db/schema';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, isNull } from 'drizzle-orm';
 import { getCurrentUser, canManageContent, isAdmin } from '@/lib/auth';
-import { deleteUploadedFile } from '@/lib/storage';
+import { removeFiles } from '@/lib/purge';
 import { invalidateCachePrefix } from '@/lib/cache';
 
 interface RouteParams {
@@ -20,7 +20,11 @@ export async function DELETE(request: Request, { params }: RouteParams) {
       return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
     }
 
-    const albumList = await db.select().from(albums).where(eq(albums.id, albumId)).limit(1);
+    const albumList = await db
+      .select()
+      .from(albums)
+      .where(and(eq(albums.id, albumId), isNull(albums.deletedAt)))
+      .limit(1);
     if (albumList.length === 0) {
       return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
     }
@@ -45,30 +49,17 @@ export async function DELETE(request: Request, { params }: RouteParams) {
     }
 
     const media = mediaList[0];
+    const filesToRemove: string[] = [];
+    if (media.filePath) filesToRemove.push(media.filePath);
+    if (media.posterPath) filesToRemove.push(media.posterPath);
 
-    // 1. Delete physical file from disk
-    if (media.filePath) {
-      try {
-        await deleteUploadedFile(media.filePath);
-      } catch (err) {
-        console.warn('Physical file deletion warning:', err);
-      }
-    }
-    if (media.posterPath) {
-      try {
-        await deleteUploadedFile(media.posterPath);
-      } catch (err) {
-        console.warn('Poster deletion warning:', err);
-      }
-    }
-
-    // 2. Remove media asset record from database
+    // 1. Remove media asset record from database FIRST
     await db.delete(mediaAssets).where(eq(mediaAssets.id, mediaId));
 
-    // 3. Clean up parent post and album item if no remaining media
+    // 2. Clean up parent post and album item if no remaining media
     if (media.postId) {
       const remainingForPost = await db
-        .select()
+        .select({ id: mediaAssets.id })
         .from(mediaAssets)
         .where(eq(mediaAssets.postId, media.postId));
 
@@ -78,7 +69,7 @@ export async function DELETE(request: Request, { params }: RouteParams) {
       }
     }
 
-    // 4. Clear coverMediaId if the deleted media was the cover, and update timestamp
+    // 3. Clear coverMediaId if the deleted media was the cover, and update timestamp
     await db
       .update(albums)
       .set({
@@ -86,6 +77,11 @@ export async function DELETE(request: Request, { params }: RouteParams) {
         updatedAt: new Date(),
       })
       .where(eq(albums.id, albumId));
+
+    // 4. Safely remove unreferenced physical files from storage AFTER DB commit
+    if (filesToRemove.length > 0) {
+      await removeFiles(filesToRemove);
+    }
 
     invalidateCachePrefix('albums:');
     invalidateCachePrefix('reels:');

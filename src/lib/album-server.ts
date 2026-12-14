@@ -478,3 +478,51 @@ export async function getPublicAlbumsForSitemap(limit = 5000) {
     media: byAlbum.get(r.id) || [],
   }));
 }
+
+export interface PinLockoutStatusShape {
+  locked: boolean;
+  failures: number;
+  lockedUntil: Date | number | string | null;
+  retryAfterSeconds: number;
+  attemptsRemaining?: number;
+}
+
+export function computePinAttemptsRemaining(failures: number): number {
+  if (failures < 5) return Math.max(0, 5 - failures);
+  const mod = (failures - 5) % 3;
+  return mod === 0 ? 0 : 3 - mod;
+}
+
+export function formatPinLockoutMessage(retryAfterSeconds: number): string {
+  const safeSecs = Math.max(1, Math.ceil(retryAfterSeconds));
+  const mins = Math.floor(safeSecs / 60);
+  const secs = safeSecs % 60;
+  const durationLabel = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+  return `Too many incorrect PIN attempts. Access locked for ${durationLabel}.`;
+}
+
+export function createPinLockedJsonResponse(
+  status: PinLockoutStatusShape,
+  albumPreview?: { id: string; title: string; createdAt: Date | string; author: unknown }
+): Response {
+  const retryAfterSeconds = Math.max(1, Math.ceil(status.retryAfterSeconds || 600));
+  const lockedUntilIso = status.lockedUntil ? new Date(status.lockedUntil).toISOString() : null;
+  return new Response(
+    JSON.stringify({
+      isProtected: true,
+      locked: true,
+      retryAfterSeconds,
+      lockedUntil: lockedUntilIso,
+      ...(albumPreview ? { album: albumPreview } : {}),
+      error: formatPinLockoutMessage(retryAfterSeconds),
+    }),
+    {
+      status: 429,
+      headers: {
+        'Content-Type': 'application/json',
+        'Retry-After': String(retryAfterSeconds),
+        'Cache-Control': 'private, no-store',
+      },
+    }
+  );
+}

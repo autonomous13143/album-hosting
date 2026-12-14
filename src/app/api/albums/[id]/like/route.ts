@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { albums, likes } from '@/db/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, isNull, sql } from 'drizzle-orm';
 import { getCurrentUser, getClientIp } from '@/lib/auth';
 import crypto from 'crypto';
 
@@ -16,7 +16,11 @@ export async function GET(request: Request, { params }: RouteParams) {
     const user = await getCurrentUser();
 
     // Check if album exists
-    const albumRows = await db.select().from(albums).where(eq(albums.id, id)).limit(1);
+    const albumRows = await db
+      .select()
+      .from(albums)
+      .where(and(eq(albums.id, id), isNull(albums.deletedAt)))
+      .limit(1);
     if (albumRows.length === 0) {
       return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
     }
@@ -48,7 +52,11 @@ export async function POST(request: Request, { params }: RouteParams) {
     const user = await getCurrentUser();
 
     // Verify album exists
-    const albumRows = await db.select().from(albums).where(eq(albums.id, id)).limit(1);
+    const albumRows = await db
+      .select()
+      .from(albums)
+      .where(and(eq(albums.id, id), isNull(albums.deletedAt)))
+      .limit(1);
     if (albumRows.length === 0) {
       return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
     }

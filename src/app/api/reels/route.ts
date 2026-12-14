@@ -4,6 +4,7 @@ import { albums, mediaAssets, posts, users, likes, comments } from '@/db/schema'
 import { and, asc, desc, eq, gt, inArray, isNull, ne, or, count } from 'drizzle-orm';
 import { getCurrentUser, getClientIp } from '@/lib/auth';
 import { getCached, setCached } from '@/lib/cache';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import crypto from 'crypto';
 
 function shuffleSlice<T>(items: T[], limit: number): T[] {
@@ -17,6 +18,11 @@ function shuffleSlice<T>(items: T[], limit: number): T[] {
 
 export async function GET(request: Request) {
   try {
+    const rateCheck = await checkRateLimitAsync(request, 'api');
+    if (!rateCheck.success) {
+      return createRateLimitResponse(rateCheck);
+    }
+
     await ensureDbInitialized();
     const user = await getCurrentUser();
     const { searchParams } = new URL(request.url);

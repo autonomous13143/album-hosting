@@ -512,7 +512,7 @@ function ProfileContent() {
     try {
       const tagsArray = editAlbumTags
         .split(',')
-        .map((t) => t.trim().toLowerCase().replace(/[^a-z0-9]/g, ''))
+        .map((t) => t.trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''))
         .filter(Boolean);
 
       const res = await fetch(`/api/albums/${editingAlbum.id}`, {
@@ -1635,7 +1635,7 @@ function ProfileContent() {
                         >
                           <div className="flex items-center gap-2.5 overflow-hidden">
                             <div className="w-10 h-10 rounded-lg overflow-hidden bg-black shrink-0 relative flex items-center justify-center border border-zinc-800">
-                              {m.mediaType === 'image' ? (
+                              {m.mediaType === 'image' && m.filePath ? (
                                 <Image
                                   src={m.filePath}
                                   alt={m.formattedName || 'media'}

@@ -45,6 +45,18 @@ interface AdminAlbum {
   coverUrl?: string | null;
 }
 
+interface RecycleBinReport {
+  id: string;
+  entityId: string;
+  entityType: 'post' | 'album';
+  category: string;
+  reason: string;
+  severity: string;
+  status: 'pending' | 'resolved' | 'dismissed';
+  createdAt: string;
+  targetTitle?: string | null;
+}
+
 interface AdminSession {
   id: string;
   username: string;
@@ -188,6 +200,8 @@ export default function AdminDashboardPage() {
   // Albums & Recycle Bin state
   const [adminAlbums, setAdminAlbums] = useState<AdminAlbum[]>([]);
   const [recycleBinAlbums, setRecycleBinAlbums] = useState<AdminAlbum[]>([]);
+  const [recycleBinReports, setRecycleBinReports] = useState<RecycleBinReport[]>([]);
+  const [recycleBinClass, setRecycleBinClass] = useState<'albums' | 'reports'>('albums');
   const [albumSearchQuery, setAlbumSearchQuery] = useState('');
   const [loadingAlbums, setLoadingAlbums] = useState(false);
   const [editingAlbum, setEditingAlbum] = useState<AdminAlbum | null>(null);
@@ -196,7 +210,6 @@ export default function AdminDashboardPage() {
     description: '',
     visibility: 'public' as 'public' | 'unlisted',
     status: 'approved' as AdminAlbum['status'],
-    type: 'combined' as AdminAlbum['type'],
     rating: 'sfw' as AdminAlbum['rating'],
   });
 
@@ -264,6 +277,7 @@ export default function AdminDashboardPage() {
       if (res.ok) {
         setAdminAlbums(data.albums || []);
         setRecycleBinAlbums(data.recycleBin || []);
+        setRecycleBinReports(data.recycleBinReports || []);
       }
     } catch {
       // safe fallback
@@ -488,46 +502,43 @@ export default function AdminDashboardPage() {
 
   return (
     <div className="min-h-screen bg-[#08090d] text-zinc-100 overflow-x-hidden">
-      {/* Top Header Bar */}
-      <header className="sticky top-0 z-40 bg-[#08090d]/95 backdrop-blur-md border-b border-zinc-800 px-4 py-3">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-pink-500/20 text-pink-400 border border-pink-500/30">
-              <ShieldAlert className="w-5 h-5" />
+      {/* Clean Minimal Admin Header */}
+      <header className="sticky top-0 z-40 bg-[#08090d]/95 backdrop-blur-md border-b border-zinc-800 px-3 sm:px-4 py-2.5">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="p-1.5 rounded-lg bg-pink-500/20 text-pink-400 border border-pink-500/30 shrink-0">
+              <ShieldAlert className="w-4 h-4" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm font-black tracking-tight text-white uppercase">Admin Master Console</h1>
-                <span className="px-1.5 py-0.2 rounded bg-pink-500/20 text-pink-300 font-mono text-[10px] font-black border border-pink-500/40">
-                  ROOT
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-400">
-                User management, internal IP tracking, system telemetry, and compliance routines.
-              </p>
+            <div className="flex items-center gap-2 min-w-0">
+              <h1 className="text-xs sm:text-sm font-black tracking-tight text-white uppercase whitespace-nowrap">
+                Admin Console
+              </h1>
+              <span className="px-1.5 py-0.5 rounded bg-pink-500/20 text-pink-300 font-mono text-[9px] font-black border border-pink-500/40 shrink-0">
+                ROOT
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
             <a
               href="/api/moderation/export"
               download
-              className="px-3 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 text-violet-300 border border-violet-500/40 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="Download statutory audit trail as CSV for § 2257 compliance"
+              className="px-2.5 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 text-violet-300 border border-violet-500/40 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+              title="Download § 2257 compliance CSV"
             >
-              <Download className="w-3.5 h-3.5 text-violet-400" />
-              <span>Export § 2257 CSV</span>
+              <Download className="w-3 h-3 text-violet-400 shrink-0" />
+              <span>§ 2257 CSV</span>
             </a>
             <Link
               href="/moderation"
-              className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border border-zinc-800 text-xs font-bold flex items-center gap-1.5 transition-colors"
+              className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border border-zinc-800 text-[11px] font-bold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Moderation Queue</span>
+              <ArrowLeft className="w-3 h-3 shrink-0" />
+              <span>Mod Queue</span>
             </Link>
             <Link
               href="/"
-              className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border border-zinc-800 text-xs font-bold transition-colors"
+              className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border border-zinc-800 text-[11px] font-bold transition-colors whitespace-nowrap"
             >
               Feed
             </Link>
@@ -641,7 +652,7 @@ export default function AdminDashboardPage() {
             }`}
           >
             <Trash2 className="w-4 h-4" />
-            <span>Recycle Bin ({recycleBinAlbums.length})</span>
+            <span>Recycle Bin ({recycleBinAlbums.length + recycleBinReports.length})</span>
           </button>
 
           <button
@@ -970,7 +981,6 @@ export default function AdminDashboardPage() {
                                     description: a.description || '',
                                     visibility: a.visibility,
                                     status: a.status,
-                                    type: a.type,
                                     rating: a.rating,
                                   });
                                 }}
@@ -1009,14 +1019,36 @@ export default function AdminDashboardPage() {
           </section>
         )}
 
-        {/* TAB 3: Recycle Bin */}
+        {/* TAB 3: Recycle Bin (Classified by Albums & Reports) */}
         {activeTab === 'recycle_bin' && (
           <section className="space-y-4">
-            <div className="flex items-center justify-between">
-              <p className="text-xs text-zinc-400">
-                Deleted albums stay here until you restore them or permanently delete their files.
-              </p>
-              {recycleBinAlbums.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => setRecycleBinClass('albums')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    recycleBinClass === 'albums'
+                      ? 'bg-[#ec4899] text-white'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Albums ({recycleBinAlbums.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecycleBinClass('reports')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    recycleBinClass === 'reports'
+                      ? 'bg-[#ec4899] text-white'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Reports ({recycleBinReports.length})
+                </button>
+              </div>
+
+              {recycleBinClass === 'albums' && recycleBinAlbums.length > 0 && (
                 <button
                   type="button"
                   onClick={async () => {
@@ -1032,83 +1064,203 @@ export default function AdminDashboardPage() {
                       fetchAdminAlbums();
                     }
                   }}
-                  className="px-3 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-xs font-bold cursor-pointer"
+                  className="px-3 py-1.5 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-xs font-bold cursor-pointer"
                 >
-                  Empty Recycle Bin
+                  Empty Albums Bin
+                </button>
+              )}
+
+              {recycleBinClass === 'reports' && recycleBinReports.length > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!confirm(`Permanently clear all ${recycleBinReports.length} resolved/dismissed report(s)?`)) return;
+                    const res = await fetch('/api/admin/albums', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ action: 'emptyReportsBin' }),
+                    });
+                    const data = await res.json();
+                    if (res.ok) {
+                      setActionNotice(data.message);
+                      fetchAdminAlbums();
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-xs font-bold cursor-pointer"
+                >
+                  Clear Archived Reports
                 </button>
               )}
             </div>
 
-            {recycleBinAlbums.length === 0 ? (
-              <div className="p-12 rounded-2xl border border-zinc-800 bg-zinc-950/60 text-center text-xs text-zinc-500">
-                Recycle Bin is empty.
+            {recycleBinClass === 'albums' ? (
+              recycleBinAlbums.length === 0 ? (
+                <div className="p-10 rounded-2xl border border-zinc-800 bg-zinc-950/60 text-center text-xs text-zinc-500">
+                  No deleted albums in Recycle Bin.
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-zinc-800 bg-zinc-950/60 overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-zinc-800 bg-zinc-900/50 text-zinc-400">
+                          <th className="py-3 px-4 font-bold">Album</th>
+                          <th className="py-3 px-4 font-bold">Author</th>
+                          <th className="py-3 px-4 font-bold">Deleted At</th>
+                          <th className="py-3 px-4 font-bold text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-800/70">
+                        {recycleBinAlbums.map((a) => (
+                          <tr key={a.id} className="hover:bg-zinc-900/40">
+                            <td className="py-3 px-4 font-bold text-white">{a.title}</td>
+                            <td className="py-3 px-4 text-zinc-400">@{a.authorUsername}</td>
+                            <td className="py-3 px-4 text-zinc-500 font-mono">
+                              {a.deletedAt ? new Date(a.deletedAt).toLocaleString() : '—'}
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const res = await fetch('/api/admin/albums', {
+                                      method: 'POST',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({ action: 'restore', albumId: a.id }),
+                                    });
+                                    const data = await res.json();
+                                    if (res.ok) {
+                                      setActionNotice(data.message);
+                                      fetchAdminAlbums();
+                                    }
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Restore</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (!confirm(`Permanently delete "${a.title}" and all its files?`)) return;
+                                    const res = await fetch('/api/admin/albums', {
+                                      method: 'POST',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({ action: 'permanentDelete', albumId: a.id }),
+                                    });
+                                    const data = await res.json();
+                                    if (res.ok) {
+                                      setActionNotice(data.message);
+                                      fetchAdminAlbums();
+                                    }
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-pink-600/20 hover:bg-pink-600/30 text-pink-300 border border-pink-500/30 text-[11px] font-bold cursor-pointer"
+                                >
+                                  Delete Forever
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )
+            ) : recycleBinReports.length === 0 ? (
+              <div className="p-10 rounded-2xl border border-zinc-800 bg-zinc-950/60 text-center text-xs text-zinc-500">
+                No resolved or dismissed reports in Recycle Bin.
               </div>
             ) : (
               <div className="rounded-2xl border border-zinc-800 bg-zinc-950/60 overflow-hidden">
                 <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-zinc-800 bg-zinc-900/50 text-zinc-400">
-                      <th className="py-3 px-4 font-bold">Album</th>
-                      <th className="py-3 px-4 font-bold">Author</th>
-                      <th className="py-3 px-4 font-bold">Deleted At</th>
-                      <th className="py-3 px-4 font-bold text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-800/70">
-                    {recycleBinAlbums.map((a) => (
-                      <tr key={a.id} className="hover:bg-zinc-900/40">
-                        <td className="py-3 px-4 font-bold text-white">{a.title}</td>
-                        <td className="py-3 px-4 text-zinc-400">@{a.authorUsername}</td>
-                        <td className="py-3 px-4 text-zinc-500 font-mono">
-                          {a.deletedAt ? new Date(a.deletedAt).toLocaleString() : '—'}
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const res = await fetch('/api/admin/albums', {
-                                  method: 'POST',
-                                  headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({ action: 'restore', albumId: a.id }),
-                                });
-                                const data = await res.json();
-                                if (res.ok) {
-                                  setActionNotice(data.message);
-                                  fetchAdminAlbums();
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                              <span>Restore</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (!confirm(`Permanently delete "${a.title}" and all its files?`)) return;
-                                const res = await fetch('/api/admin/albums', {
-                                  method: 'POST',
-                                  headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({ action: 'permanentDelete', albumId: a.id }),
-                                });
-                                const data = await res.json();
-                                if (res.ok) {
-                                  setActionNotice(data.message);
-                                  fetchAdminAlbums();
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-pink-600/20 hover:bg-pink-600/30 text-pink-300 border border-pink-500/30 text-[11px] font-bold cursor-pointer"
-                            >
-                              Delete Forever
-                            </button>
-                          </div>
-                        </td>
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-zinc-800 bg-zinc-900/50 text-zinc-400">
+                        <th className="py-3 px-4 font-bold">Category</th>
+                        <th className="py-3 px-4 font-bold">Status</th>
+                        <th className="py-3 px-4 font-bold">Target</th>
+                        <th className="py-3 px-4 font-bold">Reason</th>
+                        <th className="py-3 px-4 font-bold">Created</th>
+                        <th className="py-3 px-4 font-bold text-right">Actions</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-800/70">
+                      {recycleBinReports.map((r) => (
+                        <tr key={r.id} className="hover:bg-zinc-900/40">
+                          <td className="py-3 px-4 font-bold uppercase text-white">{r.category}</td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                r.status === 'resolved'
+                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                  : 'bg-zinc-800 text-zinc-300 border border-zinc-700'
+                              }`}
+                            >
+                              {r.status}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-zinc-300">
+                            {r.entityType === 'album' ? (
+                              <Link href={`/albums/${r.entityId}`} target="_blank" className="text-pink-400 hover:underline font-medium">
+                                {r.targetTitle || `#${r.entityId.slice(0, 8)}`}
+                              </Link>
+                            ) : (
+                              <span className="font-mono text-zinc-400">{r.entityId.slice(0, 8)}</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-zinc-400 max-w-xs truncate" title={r.reason}>
+                            {r.reason}
+                          </td>
+                          <td className="py-3 px-4 text-zinc-500 font-mono whitespace-nowrap">
+                            {new Date(r.createdAt).toLocaleDateString()}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const res = await fetch('/api/admin/albums', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ action: 'restoreReport', reportId: r.id }),
+                                  });
+                                  const data = await res.json();
+                                  if (res.ok) {
+                                    setActionNotice(data.message);
+                                    fetchAdminAlbums();
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Reopen</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!confirm('Permanently delete this report record?')) return;
+                                  const res = await fetch('/api/admin/albums', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ action: 'deleteReport', reportId: r.id }),
+                                  });
+                                  const data = await res.json();
+                                  if (res.ok) {
+                                    setActionNotice(data.message);
+                                    fetchAdminAlbums();
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-pink-600/20 hover:bg-pink-600/30 text-pink-300 border border-pink-500/30 text-[11px] font-bold cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             )}
@@ -1411,7 +1563,7 @@ export default function AdminDashboardPage() {
           </section>
         )}
 
-        {/* TAB 5: System Diagnostics & Dev Tools */}
+        {/* TAB 6: System Diagnostics & Security Controls */}
         {activeTab === 'system' && (
           <section className="space-y-6">
             {/* Site Protection Toggles */}
@@ -1552,16 +1704,16 @@ export default function AdminDashboardPage() {
 
                 <div className="space-y-2 text-xs">
                   <div className="flex justify-between py-1 border-b border-zinc-900">
-                    <span className="text-zinc-400">Database Driver:</span>
-                    <strong className="text-white font-mono">@libsql/client + Drizzle ORM</strong>
+                    <span className="text-zinc-400">Database Engine:</span>
+                    <strong className="text-white font-mono">{telemetry?.database.engine || 'PostgreSQL / SQLite'}</strong>
                   </div>
                   <div className="flex justify-between py-1 border-b border-zinc-900">
-                    <span className="text-zinc-400">Journal Mode:</span>
-                    <strong className="text-emerald-400 font-mono">WAL (Write-Ahead Logging)</strong>
+                    <span className="text-zinc-400">Journal / Mode:</span>
+                    <strong className="text-emerald-400 font-mono uppercase">{telemetry?.database.journalMode || 'active'}</strong>
                   </div>
                   <div className="flex justify-between py-1 border-b border-zinc-900">
-                    <span className="text-zinc-400">Busy Timeout:</span>
-                    <strong className="text-white font-mono">5000 ms</strong>
+                    <span className="text-zinc-400">Cache Engine:</span>
+                    <strong className="text-white font-mono">{telemetry?.server.cacheEngine || 'In-Memory'}</strong>
                   </div>
                   <div className="flex justify-between py-1 border-b border-zinc-900">
                     <span className="text-zinc-400">Total Audit Logs:</span>

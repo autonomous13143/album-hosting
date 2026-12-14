@@ -9,6 +9,7 @@ import {
   isAdmin,
   canBypassPrivatePin,
   isValidPrivatePin,
+  getPinActorKey,
   seedInitialUsers,
   type SessionPayload,
 } from './auth';
@@ -94,12 +95,28 @@ describe('Auth & RBAC Logic', () => {
     expect(canBypassPrivatePin(adminUser)).toBe(true);
   });
 
-  it('enforces minimum 6-digit PIN validation for private albums', () => {
-    expect(isValidPrivatePin('12345')).toBe(false); // only 5 digits
-    expect(isValidPrivatePin('1234')).toBe(false);  // 4 digits
-    expect(isValidPrivatePin('abcdef')).toBe(false); // non-digits
-    expect(isValidPrivatePin('123456')).toBe(true); // 6 digits valid
-    expect(isValidPrivatePin('987654321')).toBe(true); // 9 digits valid
+  it('enforces 4-12 digit PIN validation for private albums', () => {
+    expect(isValidPrivatePin('')).toBe(false);
+    expect(isValidPrivatePin('123')).toBe(false);           // < 4 digits
+    expect(isValidPrivatePin('1234')).toBe(true);           // 4 digits valid
+    expect(isValidPrivatePin('0000')).toBe(true);           // 4 digits with leading zeros valid
+    expect(isValidPrivatePin('12345')).toBe(true);          // 5 digits valid
+    expect(isValidPrivatePin('123456')).toBe(true);         // 6 digits valid
+    expect(isValidPrivatePin('987654321')).toBe(true);      // 9 digits valid
+    expect(isValidPrivatePin('123456789012')).toBe(true);   // 12 digits valid
+    expect(isValidPrivatePin('1234567890123')).toBe(false); // > 12 digits invalid
+    expect(isValidPrivatePin(' 1234')).toBe(false);         // leading whitespace invalid
+    expect(isValidPrivatePin('1234 ')).toBe(false);         // trailing whitespace invalid
+    expect(isValidPrivatePin('abcdef')).toBe(false);        // non-digits
+    expect(isValidPrivatePin('12a4')).toBe(false);          // mixed chars
+  });
+
+  it('derives actor key from userId when authenticated or client IP when anonymous', () => {
+    const req = new Request('http://localhost:3000/api/albums/a1', {
+      headers: { 'x-forwarded-for': '198.51.100.42' },
+    });
+    expect(getPinActorKey(req, null)).toBe('ip:198.51.100.42');
+    expect(getPinActorKey(req, { userId: 'user-abc' })).toBe('user:user-abc');
   });
 
   it('seeds default admin, moderator, and creator accounts', async () => {

@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { comments, albums, users } from '@/db/schema';
 import { eq, desc } from 'drizzle-orm';
-import { getCurrentUser, canModerate, isAdmin } from '@/lib/auth';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { getCurrentUser, canModerate, isAdmin, canBypassPrivatePin, hasAlbumAccessCookie } from '@/lib/auth';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import crypto from 'crypto';
 import { canViewRestrictedAlbum, getAlbumRestriction } from '@/lib/album-restrictions';
 
@@ -14,17 +14,22 @@ async function canAccessAlbumComments(album: {
   visibility: string;
   pinHash: string | null;
   deletedAt: Date | null;
+  autoDeleteAt: Date | null;
 }, viewer: Awaited<ReturnType<typeof getCurrentUser>>): Promise<boolean> {
   if (album.deletedAt && !isAdmin(viewer)) return false;
+  if (album.autoDeleteAt && album.autoDeleteAt <= new Date() && !isAdmin(viewer)) return false;
   if (album.status === 'restricted') {
     const restriction = await getAlbumRestriction(album.id);
     return canViewRestrictedAlbum(viewer, album.userId, restriction?.moderatorId);
   }
   const isOwner = !!viewer && viewer.userId === album.userId;
   const isStaff = canModerate(viewer);
-  if (album.visibility !== 'public' && !isOwner && !isAdmin(viewer)) {
-    // Allow PIN-protected albums only for owner/admin on unauthenticated comment reads unless unlocked
-    if (!album.pinHash) return false;
+  if (album.visibility !== 'public' && !album.pinHash && !isOwner && !isAdmin(viewer)) {
+    return false;
+  }
+  if (album.pinHash) {
+    const unlocked = isOwner || canBypassPrivatePin(viewer) || (await hasAlbumAccessCookie(album.id));
+    if (!unlocked) return false;
   }
   if (album.status === 'draft' || album.status === 'staging' || album.status === 'pending_review' || album.status === 'rejected') {
     return isOwner || isStaff;
@@ -34,6 +39,11 @@ async function canAccessAlbumComments(album: {
 
 export async function GET(request: Request) {
   try {
+    const rateCheck = await checkRateLimitAsync(request, 'api');
+    if (!rateCheck.success) {
+      return createRateLimitResponse(rateCheck);
+    }
+
     await ensureDbInitialized();
     const { searchParams } = new URL(request.url);
     const albumId = searchParams.get('albumId');
@@ -49,6 +59,7 @@ export async function GET(request: Request) {
       visibility: albums.visibility,
       pinHash: albums.pinHash,
       deletedAt: albums.deletedAt,
+      autoDeleteAt: albums.autoDeleteAt,
     }).from(albums).where(eq(albums.id, albumId)).limit(1))[0];
     if (!album) return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
     const viewer = await getCurrentUser();
@@ -84,7 +95,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'chat');
+    const rateCheck = await checkRateLimitAsync(request, 'chat');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }

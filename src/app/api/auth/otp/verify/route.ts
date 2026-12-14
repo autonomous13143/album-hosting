@@ -3,12 +3,14 @@ import crypto from 'crypto';
 import { db, ensureDbInitialized } from '@/db';
 import { emailOtps, users } from '@/db/schema';
 import { and, desc, eq, gt, isNull, or } from 'drizzle-orm';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { COOKIE_NAME, createSessionToken, getClientIp, hashOtpCode, hashPassword, shouldUseSecureCookie } from '@/lib/auth';
+
+const USERNAME_REGEX = /^[a-z0-9_.-]{3,30}$/;
 
 export async function POST(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'auth');
+    const rateCheck = await checkRateLimitAsync(request, 'auth');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
@@ -65,8 +67,11 @@ export async function POST(request: Request) {
     let userRecord = (await db.select().from(users).where(eq(users.email, email)).limit(1))[0];
 
     if (purpose === 'register') {
-      if (!usernameInput || passwordInput.length < 6) {
-        return NextResponse.json({ error: 'Username and password (min 6 chars) are required.' }, { status: 400 });
+      if (!USERNAME_REGEX.test(usernameInput) || passwordInput.length < 6) {
+        return NextResponse.json(
+          { error: 'Username (3–30 valid characters: a-z, 0-9, _, ., -) and password (min 6 chars) are required.' },
+          { status: 400 }
+        );
       }
       const clash = await db
         .select({ id: users.id })

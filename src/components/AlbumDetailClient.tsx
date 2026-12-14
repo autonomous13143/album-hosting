@@ -33,6 +33,7 @@ import {
   Link2,
   CheckSquare,
   Unlock,
+  Plus,
 } from 'lucide-react';
 import AlbumCard, { AlbumCardData } from '@/components/AlbumCard';
 import { MentionText } from '@/components/MentionText';
@@ -84,8 +85,8 @@ export interface AlbumDetail {
     id: string;
     title: string;
     slug: string;
-    type: string;
-    coverUrl?: string;
+    type?: string;
+    coverUrl?: string | null;
     mediaCount?: number;
   }[];
   author: {
@@ -198,6 +199,7 @@ export default function AlbumDetailClient({
   const [isProtected, setIsProtected] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
+  const [pinLockSeconds, setPinLockSeconds] = useState(0);
   const [unlocking, setUnlocking] = useState(false);
 
   // Share link copy state
@@ -213,6 +215,7 @@ export default function AlbumDetailClient({
 
   // Comments state
   const [commentsList, setCommentsList] = useState<CommentItem[]>([]);
+  const [showCommentForm, setShowCommentForm] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [commentAuthor, setCommentAuthor] = useState('');
   const [submittingComment, setSubmittingComment] = useState(false);
@@ -242,6 +245,26 @@ export default function AlbumDetailClient({
   const [reportSuccessMessage, setReportSuccessMessage] = useState<string | null>(null);
   const [reportErrorMessage, setReportErrorMessage] = useState<string | null>(null);
 
+  const fetchComments = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/comments?albumId=${id}`);
+      const data = await res.json();
+      if (res.ok) {
+        setCommentsList(data.comments || []);
+      }
+    } catch {
+      // safe fallback
+    }
+  }, [id]);
+
+  useEffect(() => {
+    if (pinLockSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setPinLockSeconds((s) => (s > 1 ? s - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [pinLockSeconds]);
+
   const fetchAlbum = useCallback(async (pin?: string) => {
     try {
       const res = await fetch(`/api/albums/${id}`, {
@@ -249,9 +272,16 @@ export default function AlbumDetailClient({
       });
       const data = await res.json();
 
-      if (res.status === 403 && data.isProtected) {
+      if ((res.status === 403 || res.status === 429) && data.isProtected) {
         setIsProtected(true);
-        if (pin) setPinError('Incorrect 6-digit PIN. Access denied.');
+        if (res.status === 429) {
+          const retrySecs = Number(data.retryAfterSeconds) || 0;
+          setPinLockSeconds(retrySecs);
+          setPinError(data.error || 'Too many incorrect PIN attempts. Access temporarily locked.');
+        } else {
+          setPinLockSeconds(0);
+          if (pin) setPinError(data.error || 'Incorrect PIN. Access denied.');
+        }
         setLoading(false);
         return;
       }
@@ -264,28 +294,20 @@ export default function AlbumDetailClient({
       recordInterestTags(data.album.tags, 1);
       setIsProtected(false);
       setPinError(null);
+      setPinLockSeconds(0);
       setLikesCount(data.album.likeCount || 0);
       if (data.album.likedByMe !== undefined) setLiked(Boolean(data.album.likedByMe));
       if (data.album.savedByMe !== undefined) setSaved(Boolean(data.album.savedByMe));
+      if (pin) {
+        void fetchComments();
+      }
     } catch (err: unknown) {
       setError((err as Error).message || 'Album not found or has expired.');
     } finally {
       setLoading(false);
       setUnlocking(false);
     }
-  }, [id]);
-
-  const fetchComments = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/comments?albumId=${id}`);
-      const data = await res.json();
-      if (res.ok) {
-        setCommentsList(data.comments || []);
-      }
-    } catch {
-      // safe fallback
-    }
-  }, [id]);
+  }, [id, fetchComments]);
 
   const fetchRelated = useCallback(async () => {
     try {
@@ -406,10 +428,15 @@ export default function AlbumDetailClient({
 
   const handlePinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pinInput.trim()) return;
+    if (pinLockSeconds > 0) return;
+    const cleanPin = pinInput.trim();
+    if (!/^\d{4,12}$/.test(cleanPin)) {
+      setPinError('Please enter a 4–12 digit numeric PIN.');
+      return;
+    }
     setUnlocking(true);
     setPinError(null);
-    fetchAlbum(pinInput.trim());
+    fetchAlbum(cleanPin);
   };
 
   const handleCopyShare = () => {
@@ -468,7 +495,6 @@ export default function AlbumDetailClient({
 
   // Moderator / Admin Action Handlers
   const handleModRestrict = async () => {
-    setIsProcessingAction(true);
     setIsProcessingAction(true);
     setActionSuccessMessage(null);
     try {
@@ -687,7 +713,11 @@ export default function AlbumDetailClient({
     || allMedia.find((m) => m.posterPath || m.mediaType === 'image')
     || allMedia[0];
   const coverRelativePath = selectedCover?.posterPath || selectedCover?.filePath || '';
-  const firstCoverUrl = coverRelativePath ? `${typeof window !== 'undefined' ? window.location.origin : ''}${coverRelativePath}` : '';
+  const firstCoverUrl = coverRelativePath
+    ? coverRelativePath.startsWith('http://') || coverRelativePath.startsWith('https://')
+      ? coverRelativePath
+      : `${typeof window !== 'undefined' ? window.location.origin : ''}${coverRelativePath}`
+    : '';
 
   const bbCodeSnippet = `[URL=${pageUrl}][IMG]${firstCoverUrl}[/IMG][/URL]\n[B]${album?.title || 'Album Hosting album'}[/B] (${allMedia.length} Pics/Vids)\n[URL=${pageUrl}]View Full Album on Album Hosting[/URL]`;
   const htmlSnippet = `<a href="${pageUrl}" target="_blank" rel="noopener noreferrer"><img src="${firstCoverUrl}" alt="${album?.title || 'Album'}" /></a><br /><a href="${pageUrl}"><strong>${album?.title || 'Album'}</strong> on Album Hosting</a>`;
@@ -742,16 +772,23 @@ export default function AlbumDetailClient({
           </div>
 
           <div className="space-y-2">
-            <h1 className="text-2xl font-black text-white">Private Leak Protected</h1>
+            <h1 className="text-2xl font-black text-white">Private Album Protected</h1>
             <p className="text-xs text-white/80 max-w-xs mx-auto">
-              This leak is protected with a private PIN. Enter the 6-digit numeric key to unlock access.
+              This album is protected with a private PIN. Enter the 4–12 digit numeric PIN to unlock access.
             </p>
           </div>
 
           {pinError && (
-            <div className="p-3 rounded-xl bg-pink-950/60 border border-pink-500/50 text-pink-200 text-xs flex items-center justify-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-pink-400" />
-              <span>{pinError}</span>
+            <div className="p-3 rounded-xl bg-pink-950/60 border border-pink-500/50 text-pink-200 text-xs flex flex-col items-center justify-center gap-1">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-pink-400" />
+                <span>{pinError}</span>
+              </div>
+              {pinLockSeconds > 0 && (
+                <span className="font-mono text-[11px] font-bold text-pink-300">
+                  Retry in {Math.floor(pinLockSeconds / 60)}m {String(pinLockSeconds % 60).padStart(2, '0')}s
+                </span>
+              )}
             </div>
           )}
 
@@ -759,22 +796,31 @@ export default function AlbumDetailClient({
             <div className="relative">
               <input
                 type="password"
+                inputMode="numeric"
+                minLength={4}
                 maxLength={12}
+                pattern="\d{4,12}"
                 autoFocus
-                placeholder="Enter 6-Digit PIN"
+                disabled={pinLockSeconds > 0}
+                placeholder="4–12 digit PIN"
+                aria-label="4 to 12 digit numeric PIN"
                 value={pinInput}
-                onChange={(e) => setPinInput(e.target.value)}
-                className="w-full px-4 py-3 rounded-2xl bg-zinc-950 border border-zinc-800 text-center tracking-widest text-lg font-mono text-white placeholder:text-zinc-600 focus:border-violet-500 outline-none transition-all"
+                onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 12))}
+                className="w-full px-4 py-3 rounded-2xl bg-zinc-950 border border-zinc-800 text-center tracking-widest text-lg font-mono text-white placeholder:text-zinc-600 focus:border-violet-500 outline-none transition-all disabled:opacity-50"
               />
               <Key className="w-4 h-4 text-zinc-500 absolute left-4 top-4" />
             </div>
 
             <button
               type="submit"
-              disabled={unlocking || !pinInput.trim()}
+              disabled={unlocking || pinLockSeconds > 0 || !/^\d{4,12}$/.test(pinInput.trim())}
               className="w-full py-3 rounded-2xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white font-bold text-xs uppercase tracking-wider transition-all shadow-lg shadow-violet-600/20 cursor-pointer"
             >
-              {unlocking ? 'Verifying PIN...' : 'Unlock Private Album'}
+              {pinLockSeconds > 0
+                ? `Locked (${Math.floor(pinLockSeconds / 60)}m ${String(pinLockSeconds % 60).padStart(2, '0')}s)`
+                : unlocking
+                ? 'Verifying PIN...'
+                : 'Unlock Private Album'}
             </button>
           </form>
         </main>
@@ -883,21 +929,21 @@ export default function AlbumDetailClient({
           </div>
         )}
 
-        {/* Top Header & Breadcrumbs matching reference screenshot media_1790442191492.png */}
-        <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+        {/* Realigned Compact Header & Action Strip */}
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
             <Link
               href="/albums"
-              className="hover:text-violet-400 transition-colors flex items-center gap-1 font-semibold shrink-0"
+              className="hover:text-violet-400 transition-colors inline-flex items-center gap-1 font-semibold shrink-0 whitespace-nowrap"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Albums Explorer</span>
+              <span className="hidden xs:inline sm:inline">Albums</span>
             </Link>
 
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <div className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar">
               <button
                 onClick={() => setViewMode('grid')}
-                className={`p-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
+                className={`p-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
                   viewMode === 'grid'
                     ? 'bg-violet-600 text-white border-violet-500 shadow-sm'
                     : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-white'
@@ -910,7 +956,7 @@ export default function AlbumDetailClient({
 
               <button
                 onClick={() => setViewMode('feed')}
-                className={`p-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
+                className={`p-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
                   viewMode === 'feed'
                     ? 'bg-violet-600 text-white border-violet-500 shadow-sm'
                     : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-white'
@@ -928,10 +974,10 @@ export default function AlbumDetailClient({
                     setLightboxIndex(0);
                     setSlideshowActive(true);
                   }}
-                  className="p-1.5 px-2.5 rounded-lg border border-pink-500/40 bg-pink-500/15 hover:bg-[#ec4899] text-pink-300 hover:text-white text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                  className="px-2 py-1.5 rounded-lg border border-pink-500/40 bg-pink-500/15 hover:bg-[#ec4899] text-pink-300 hover:text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                   title="Play slideshow of all pics and videos"
                 >
-                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <Play className="w-3 h-3 fill-current" />
                   <span>Slideshow</span>
                 </button>
               )}
@@ -939,10 +985,10 @@ export default function AlbumDetailClient({
               {allMedia.some((m) => m.mediaType === 'video') && (
                 <Link
                   href={`/reels?albumId=${encodeURIComponent(id)}`}
-                  className="p-1.5 px-2.5 rounded-lg border border-pink-500/40 bg-pink-500/15 hover:bg-[#ec4899] text-pink-300 hover:text-white text-xs font-semibold flex items-center gap-1 transition-colors"
+                  className="px-2 py-1.5 rounded-lg border border-pink-500/40 bg-pink-500/15 hover:bg-[#ec4899] text-pink-300 hover:text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors shrink-0 whitespace-nowrap"
                   title="Watch this album's videos in Reels"
                 >
-                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <Play className="w-3 h-3 fill-current" />
                   <span>Reels</span>
                 </Link>
               )}
@@ -956,35 +1002,35 @@ export default function AlbumDetailClient({
                       return !prev;
                     });
                   }}
-                  className={`p-1.5 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
+                  className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                     selectionMode
                       ? 'bg-amber-500 text-black border-amber-400 shadow-sm'
                       : 'bg-zinc-900 text-amber-300 border-amber-500/35 hover:bg-amber-500/15'
                   }`}
                   title="Select 1 or multiple pics/videos to restrict or restore"
                 >
-                  <CheckSquare className="w-3.5 h-3.5" />
+                  <CheckSquare className="w-3 h-3" />
                   <span>{selectionMode ? 'Done' : 'Select'}</span>
                 </button>
               )}
             </div>
           </div>
 
-          {/* Compact Album Header */}
-          <div className="space-y-2.5 pt-1">
-            <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-2">
-              <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight leading-snug">
+          {/* Tight Album Title, Stats & Author/Tags */}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <h1 className="text-lg sm:text-2xl font-black text-white tracking-tight leading-tight min-w-0">
                 {album.title}
               </h1>
 
-              <div className="flex items-center gap-2.5 text-[11px] font-bold text-zinc-400 shrink-0">
+              <div className="flex items-center gap-2 text-[11px] font-bold text-zinc-400 shrink-0">
                 <span className="inline-flex items-center gap-1 text-zinc-200">
-                  <Layers className="w-3.5 h-3.5 text-pink-400" />
+                  <Layers className="w-3 h-3 text-pink-400" />
                   <span>{allMedia.length}</span>
                 </span>
                 <span className="text-zinc-600">•</span>
                 <span className="inline-flex items-center gap-1 text-zinc-200">
-                  <Eye className="w-3.5 h-3.5 text-pink-400" />
+                  <Eye className="w-3 h-3 text-pink-400" />
                   <span>{album.viewCount}</span>
                 </span>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold" title="Active users viewing this album">
@@ -994,35 +1040,31 @@ export default function AlbumDetailClient({
               </div>
             </div>
 
-            {/* Small Bold Author + Tags Row */}
-            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            {/* Inline Author + Tags Row */}
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               <Link
                 href={`/users/${encodeURIComponent(album.author.username)}`}
-                className="inline-flex items-center gap-1 font-bold text-zinc-200 hover:text-pink-300 transition-colors"
+                className="inline-flex items-center gap-1 font-bold text-zinc-200 hover:text-pink-300 transition-colors mr-1"
               >
-                <User className="w-3.5 h-3.5 text-pink-400" />
+                <User className="w-3 h-3 text-pink-400" />
                 <span>@{album.author.username}</span>
               </Link>
               {isStaffAuthor && (
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[9px] font-black border border-sky-500/40">
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[9px] font-black border border-sky-500/40 mr-1">
                   <CheckCircle2 className="w-2.5 h-2.5" />
                   MOD
                 </span>
               )}
 
-              {album.tags && album.tags.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {album.tags.map((tag) => (
-                    <Link
-                      key={tag}
-                      href={`/albums?q=${encodeURIComponent(tag)}`}
-                      className="px-2 py-0.5 rounded-full bg-white/[0.05] hover:bg-white/10 text-zinc-200 border border-white/10 text-[10px] font-bold transition-colors"
-                    >
-                      #{tag}
-                    </Link>
-                  ))}
-                </div>
-              )}
+              {album.tags && album.tags.map((tag) => (
+                <Link
+                  key={tag}
+                  href={`/albums?q=${encodeURIComponent(tag)}`}
+                  className="px-2 py-0.5 rounded-full bg-white/[0.05] hover:bg-white/10 text-zinc-200 border border-white/10 text-[10px] font-bold transition-colors"
+                >
+                  #{tag}
+                </Link>
+              ))}
             </div>
 
             {album.description && (
@@ -1032,11 +1074,11 @@ export default function AlbumDetailClient({
             )}
           </div>
 
-          {/* Compact Translucent Action Strip */}
-          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/10">
+          {/* Single-Row Aligned Action Strip (scrolls cleanly on narrow phones, wraps on desktop) */}
+          <div className="flex items-center gap-1.5 pt-2 border-t border-white/10 overflow-x-auto no-scrollbar sm:flex-wrap">
             <button
               onClick={handleLikeToggle}
-              className={`px-3 py-1.5 rounded-full text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer border ${
+              className={`px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition-all cursor-pointer border shrink-0 whitespace-nowrap ${
                 liked
                   ? 'bg-[#ec4899] text-white border-pink-400/50 shadow-sm'
                   : 'bg-white/[0.05] hover:bg-white/10 text-zinc-200 border-white/10'
@@ -1049,7 +1091,7 @@ export default function AlbumDetailClient({
 
             <button
               onClick={handleCopyShare}
-              className="px-3 py-1.5 rounded-full bg-white/[0.05] hover:bg-white/10 text-zinc-200 border border-white/10 text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-white/10 text-zinc-200 border border-white/10 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               title="Copy share link"
             >
               {copiedLink ? (
@@ -1068,7 +1110,7 @@ export default function AlbumDetailClient({
             <button
               onClick={handleSaveToggle}
               disabled={saving}
-              className={`px-3 py-1.5 rounded-full text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer border ${
+              className={`px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition-all cursor-pointer border shrink-0 whitespace-nowrap ${
                 saved
                   ? 'bg-pink-500/20 text-pink-300 border-pink-500/40'
                   : 'bg-white/[0.05] hover:bg-white/10 text-zinc-200 border-white/10'
@@ -1082,7 +1124,7 @@ export default function AlbumDetailClient({
               <a
                 href={`/api/albums/${id}/download${pinInput ? `?pin=${encodeURIComponent(pinInput)}` : ''}`}
                 download
-                className="px-3 py-1.5 rounded-full bg-white/[0.05] hover:bg-[#ec4899] text-zinc-200 hover:text-white border border-white/10 text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-[#ec4899] text-zinc-200 hover:text-white border border-white/10 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                 title="Download entire album as ZIP"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -1092,7 +1134,8 @@ export default function AlbumDetailClient({
 
             <a
               href="#comments-section"
-              className="px-3 py-1.5 rounded-full bg-white/[0.05] hover:bg-white/10 text-zinc-200 border border-white/10 text-[11px] font-bold flex items-center gap-1.5 transition-colors"
+              onClick={() => setShowCommentForm(true)}
+              className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-white/10 text-zinc-200 border border-white/10 text-[11px] font-bold inline-flex items-center gap-1 transition-colors shrink-0 whitespace-nowrap"
             >
               <MessageSquare className="w-3.5 h-3.5 text-zinc-400" />
               <span>{commentsList.length}</span>
@@ -1105,7 +1148,7 @@ export default function AlbumDetailClient({
                 setReportSuccessMessage(null);
                 setReportErrorMessage(null);
               }}
-              className="px-3 py-1.5 rounded-full bg-white/[0.05] hover:bg-pink-500/20 text-zinc-400 hover:text-pink-300 border border-white/10 text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-pink-500/20 text-zinc-400 hover:text-pink-300 border border-white/10 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
               title="Report Violation"
             >
               <Flag className="w-3.5 h-3.5 text-pink-400" />
@@ -1124,7 +1167,7 @@ export default function AlbumDetailClient({
               No media assets attached to this album.
             </div>
           ) : viewMode === 'grid' ? (
-            /* Gallery Grid View matching media_1790442191492.png (6 columns on desktop, 3:4 aspect cards) */
+            /* Gallery Grid View (6 columns on desktop, 3:4 aspect cards) */
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
               {allMedia.map((media, idx) => {
                 const isSelected = selectedMediaIds.includes(media.id);
@@ -1411,7 +1454,7 @@ export default function AlbumDetailClient({
             </div>
           )}
 
-          {/* Gallery Codes Button matching media_1790442191492.png */}
+          {/* Gallery Codes Button */}
           <div className="pt-2">
             <button
               onClick={() => setShowCodesModal(true)}
@@ -1426,7 +1469,7 @@ export default function AlbumDetailClient({
         {/* Ad Slot 2: Mid Banner */}
         <AdSlot slotId="album-mid-banner" variant="banner" label="Album Mid Banner / Sponsor" />
 
-        {/* Lightbox Modal Viewer (hotpic1.cc style rounded card, translucent glass, custom video bar) */}
+        {/* Lightbox Modal Viewer */}
         {lightboxIndex !== null && (
           <LightboxPreview
             albumId={id}
@@ -1573,11 +1616,6 @@ export default function AlbumDetailClient({
                         <Layers className="w-8 h-8 opacity-40" />
                       </div>
                     )}
-                    <div className="absolute top-2 left-2 z-10">
-                      <span className="px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[10px] font-bold text-violet-300 uppercase tracking-wider border border-white/10">
-                        {cAlbum.type}
-                      </span>
-                    </div>
                     {cAlbum.mediaCount !== undefined && (
                       <div className="absolute bottom-2 right-2 z-10 px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-md text-[10px] font-mono text-zinc-300 border border-white/10">
                         {cAlbum.mediaCount} items
@@ -1598,72 +1636,86 @@ export default function AlbumDetailClient({
           </section>
         )}
 
-        {/* Comments Section */}
-        <section id="comments-section" className="pt-2 space-y-3">
-          <div className="border-t border-zinc-800/80 pt-3">
-            <h2 className="text-base sm:text-lg font-black text-white tracking-wide uppercase flex items-center gap-2">
+        {/* Comments Section (Compact unless comments exist or user taps + Add Comment) */}
+        <section id="comments-section" className="pt-2 space-y-2.5">
+          <div className="border-t border-zinc-800/80 pt-3 flex items-center justify-between gap-2">
+            <h2 className="text-sm sm:text-base font-black text-white tracking-wide uppercase flex items-center gap-2">
               <MessageSquare className="w-4 h-4 text-pink-400" />
-              Comment
+              <span>Comments</span>
+              {commentsList.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-[10px] font-mono text-zinc-300">
+                  {commentsList.length}
+                </span>
+              )}
             </h2>
+
+            <button
+              type="button"
+              onClick={() => setShowCommentForm((prev) => !prev)}
+              className={`px-3 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+                showCommentForm
+                  ? 'bg-zinc-800 text-zinc-200 border-zinc-700'
+                  : 'bg-[#ec4899]/15 hover:bg-[#ec4899] text-pink-300 hover:text-white border-pink-500/40'
+              }`}
+            >
+              <Plus className={`w-3.5 h-3.5 transition-transform ${showCommentForm ? 'rotate-45' : ''}`} />
+              <span>{showCommentForm ? 'Close' : 'Add Comment'}</span>
+            </button>
           </div>
 
-          {/* Comment Submission Form */}
-          <form
-            onSubmit={handleCommentSubmit}
-            className="p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-2 shadow-lg"
-          >
-            {commentError && (
-              <div className="p-2.5 rounded-xl bg-pink-950/60 border border-pink-500/50 text-pink-200 text-xs flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 text-pink-400" />
-                <span>{commentError}</span>
-              </div>
-            )}
+          {showCommentForm && (
+            <form
+              onSubmit={handleCommentSubmit}
+              className="p-3 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-2 shadow-lg animate-fade-in"
+            >
+              {commentError && (
+                <div className="p-2.5 rounded-xl bg-pink-950/60 border border-pink-500/50 text-pink-200 text-xs flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-pink-400" />
+                  <span>{commentError}</span>
+                </div>
+              )}
 
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-              <input
-                type="text"
-                placeholder="Your username or anonymous handle"
-                value={commentAuthor}
-                onChange={(e) => setCommentAuthor(e.target.value)}
-                disabled={Boolean(currentUser)}
-                className="w-full sm:w-56 px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-pink-500 disabled:opacity-60 shrink-0"
-              />
-              <div className="flex-1">
-                <MentionTextarea
-                  rows={1}
-                  maxLength={300}
-                  required
-                  placeholder="Write a comment (max 300 chars)... Use @username to tag"
-                  value={commentText}
-                  onChange={setCommentText}
-                  className="w-full px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-pink-500 resize-none overflow-hidden min-h-[34px]"
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="Your username or anonymous handle"
+                  value={commentAuthor}
+                  onChange={(e) => setCommentAuthor(e.target.value)}
+                  disabled={Boolean(currentUser)}
+                  className="w-full sm:w-56 px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-pink-500 disabled:opacity-60 shrink-0"
                 />
+                <div className="flex-1">
+                  <MentionTextarea
+                    rows={1}
+                    maxLength={300}
+                    required
+                    placeholder="Write a comment (max 300 chars)... Use @username to tag"
+                    value={commentText}
+                    onChange={setCommentText}
+                    className="w-full px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-pink-500 resize-none overflow-hidden min-h-[34px]"
+                  />
+                </div>
               </div>
-            </div>
 
-            <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
-              <span>{commentText.length} / 300</span>
-              <button
-                type="submit"
-                disabled={submittingComment || !commentText.trim()}
-                className="px-4 py-1.5 rounded-xl bg-[#ec4899] hover:bg-pink-500 disabled:opacity-50 text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer"
-              >
-                {submittingComment ? 'Submitting...' : 'Submit'}
-              </button>
-            </div>
-          </form>
-
-          {/* Comments Stream */}
-          <div className="space-y-2">
-            {commentsList.length === 0 ? (
-              <div className="py-4 px-4 text-center text-xs text-zinc-500 bg-zinc-950/40 rounded-2xl border border-zinc-900">
-                No comments yet on this leak. Be the first to share your thoughts!
+              <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
+                <span>{commentText.length} / 300</span>
+                <button
+                  type="submit"
+                  disabled={submittingComment || !commentText.trim()}
+                  className="px-4 py-1.5 rounded-xl bg-[#ec4899] hover:bg-pink-500 disabled:opacity-50 text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer"
+                >
+                  {submittingComment ? 'Submitting...' : 'Submit'}
+                </button>
               </div>
-            ) : (
-              commentsList.map((c) => (
+            </form>
+          )}
+
+          {commentsList.length > 0 && (
+            <div className="space-y-2">
+              {commentsList.map((c) => (
                 <div
                   key={c.id}
-                  className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-1.5"
+                  className="p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800 space-y-1.5"
                 >
                   <div className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2">
@@ -1682,12 +1734,12 @@ export default function AlbumDetailClient({
                     <MentionText text={c.content} />
                   </p>
                 </div>
-              ))
-            )}
-          </div>
+              ))}
+            </div>
+          )}
         </section>
 
-        {/* Related Leaks Stream matching bottom of screenshot */}
+        {/* Related Albums Stream */}
         {relatedAlbums.length > 0 && (
           <section className="pt-6 space-y-4 border-t border-zinc-800/80">
             <div className="flex items-center gap-2">

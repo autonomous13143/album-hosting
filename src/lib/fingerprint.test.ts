@@ -2,14 +2,19 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import sharp from 'sharp';
 import crypto from 'crypto';
 import { ensureDbInitialized, db } from '@/db';
-import { users } from '@/db/schema';
+import fs from 'fs';
+import path from 'path';
+import { users, blockedMediaFingerprints } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { isPrivateOrReservedIp } from './ssrf';
+import { UPLOAD_DIR } from './storage';
 import {
+  assertSeparatedDmcaDir,
   checkExternalUrlBlocked,
   checkPerceptualHashBlocked,
   checkSha256Blocked,
   computeImageDHash,
+  DMCA_HASH_DIR,
   hammingDistanceHex64,
   normalizeCanonicalUrl,
   recordUploadStrike,
@@ -121,5 +126,108 @@ describe('SSRF & 2-Layer Takedown Content Fingerprinting', () => {
 
     const [u] = await db.select({ status: users.status }).from(users).where(eq(users.id, userId)).limit(1);
     expect(u.status).toBe('active');
+  });
+
+  it('enforces strict directory separation between UPLOAD_DIR and DMCA_HASH_DIR', () => {
+    expect(path.resolve(DMCA_HASH_DIR)).not.toBe(path.resolve(UPLOAD_DIR));
+    expect(() => assertSeparatedDmcaDir(UPLOAD_DIR, UPLOAD_DIR)).toThrow(/strictly separate/i);
+    expect(() => assertSeparatedDmcaDir(path.join(UPLOAD_DIR, 'dmca'), UPLOAD_DIR)).toThrow(/strictly separate/i);
+    expect(() => assertSeparatedDmcaDir(DMCA_HASH_DIR, path.join(DMCA_HASH_DIR, 'uploads'))).toThrow(/strictly separate/i);
+  });
+
+  it('deduplicates active blocked fingerprints during repeated removals without duplicate DB rows or JSON manifests', async () => {
+    const sha = crypto.randomBytes(32).toString('hex');
+    const url = `https://example.com/dmca-dup-${Date.now()}-${crypto.randomBytes(4).toString('hex')}?utm_source=test`;
+    const pHash = crypto.randomBytes(8).toString('hex');
+
+    const firstId = await registerBlockedFingerprint({
+      sha256: sha,
+      perceptualHash: pHash,
+      externalUrl: url,
+      mediaType: 'image',
+      category: 'dmca',
+      reason: 'Initial DMCA takedown',
+    });
+
+    const manifestPath = path.join(DMCA_HASH_DIR, `${firstId}.json`);
+    expect(fs.existsSync(manifestPath)).toBe(true);
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    expect(manifest.sha256).toBe(sha);
+
+    // Repeat with same SHA-256
+    const secondId = await registerBlockedFingerprint({
+      sha256: sha.toUpperCase(),
+      mediaType: 'image',
+      category: 'dmca',
+      reason: 'Duplicate removal',
+    });
+    expect(secondId).toBe(firstId);
+
+    // Repeat with same canonical URL (different tracking params)
+    const thirdId = await registerBlockedFingerprint({
+      externalUrl: `${url.split('?')[0]}/?ref=repeat`,
+      mediaType: 'image',
+      category: 'non_consensual',
+    });
+    expect(thirdId).toBe(firstId);
+
+    // Repeat with same perceptualHash + mediaType
+    const fourthId = await registerBlockedFingerprint({
+      perceptualHash: pHash,
+      mediaType: 'image',
+      category: 'dmca',
+    });
+    expect(fourthId).toBe(firstId);
+
+    const rows = await db
+      .select({ id: blockedMediaFingerprints.id })
+      .from(blockedMediaFingerprints)
+      .where(eq(blockedMediaFingerprints.sha256, sha));
+    expect(rows).toHaveLength(1);
+  });
+
+  it('deduplicates concurrent parallel registerBlockedFingerprint calls cleanly', async () => {
+    const sha = crypto.randomBytes(32).toString('hex');
+    const pHash = crypto.randomBytes(8).toString('hex');
+    const existingManifests = new Set(
+      fs.existsSync(DMCA_HASH_DIR) ? fs.readdirSync(DMCA_HASH_DIR) : []
+    );
+
+    const [id1, id2, id3] = await Promise.all([
+      registerBlockedFingerprint({
+        sha256: sha,
+        perceptualHash: pHash,
+        mediaType: 'image',
+        category: 'dmca',
+        reason: 'Parallel takedown 1',
+      }),
+      registerBlockedFingerprint({
+        sha256: sha,
+        perceptualHash: pHash,
+        mediaType: 'image',
+        category: 'dmca',
+        reason: 'Parallel takedown 2',
+      }),
+      registerBlockedFingerprint({
+        perceptualHash: pHash,
+        mediaType: 'image',
+        category: 'dmca',
+        reason: 'Parallel takedown 3',
+      }),
+    ]);
+
+    expect(id1).toBe(id2);
+    expect(id2).toBe(id3);
+
+    const rows = await db
+      .select({ id: blockedMediaFingerprints.id })
+      .from(blockedMediaFingerprints)
+      .where(eq(blockedMediaFingerprints.sha256, sha));
+    expect(rows).toHaveLength(1);
+
+    const newManifests = fs
+      .readdirSync(DMCA_HASH_DIR)
+      .filter((name) => !existingManifests.has(name));
+    expect(newManifests).toEqual([`${id1}.json`]);
   });
 });

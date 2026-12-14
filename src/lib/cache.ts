@@ -1,6 +1,9 @@
+import { getRedis } from './redis';
+
 /**
  * Bounded in-memory L1 TTL/LRU cache for high-frequency read endpoints
- * (public album feeds, reels pool, announcements, tags).
+ * (public album feeds, reels pool, announcements, tags), with optional
+ * non-blocking Redis SCAN-based prefix invalidation.
  */
 
 interface CacheEntry<T> {
@@ -25,23 +28,55 @@ export function getCached<T>(key: string): T | null {
 }
 
 export function setCached<T>(key: string, value: T, ttlMs: number): void {
-  if (store.size >= MAX_CACHE_ENTRIES) {
-    const oldestKey = store.keys().next().value;
-    if (oldestKey !== undefined) {
+  const now = Date.now();
+  if (store.has(key)) {
+    store.delete(key);
+  } else if (store.size >= MAX_CACHE_ENTRIES) {
+    // Evict expired entries first before falling back to LRU eviction
+    for (const [k, v] of Array.from(store.entries())) {
+      if (now > v.expiresAt) {
+        store.delete(k);
+      }
+    }
+    while (store.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = store.keys().next().value;
+      if (oldestKey === undefined) break;
       store.delete(oldestKey);
     }
   }
   store.set(key, {
     value,
-    expiresAt: Date.now() + ttlMs,
+    expiresAt: now + ttlMs,
   });
 }
 
+export async function invalidateRedisPrefixAsync(prefix: string): Promise<void> {
+  const redis = getRedis();
+  if (!redis || !prefix) return;
+
+  const pattern = `cache:${prefix}*`;
+  try {
+    let cursor = '0';
+    do {
+      const [nextCursor, keys] = await redis.scan(cursor, 'MATCH', pattern, 'COUNT', 100);
+      cursor = nextCursor;
+      if (keys.length > 0) {
+        await redis.unlink(...keys).catch(() => redis.del(...keys));
+      }
+    } while (cursor !== '0');
+  } catch {
+    // Never fail request paths if Redis cache scan errors
+  }
+}
+
 export function invalidateCachePrefix(prefix: string): void {
-  for (const key of store.keys()) {
+  for (const key of Array.from(store.keys())) {
     if (key.startsWith(prefix)) {
       store.delete(key);
     }
+  }
+  if (getRedis()) {
+    void invalidateRedisPrefixAsync(prefix);
   }
 }
 

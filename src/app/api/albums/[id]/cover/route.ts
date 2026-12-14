@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { db, ensureDbInitialized } from '@/db';
 import { albumItems, albums, mediaAssets } from '@/db/schema';
 import { canModerate, getCurrentUser } from '@/lib/auth';
+import { invalidateCachePrefix } from '@/lib/cache';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -21,7 +22,11 @@ export async function PATCH(request: Request, { params }: RouteParams) {
     const mediaId = typeof body.mediaId === 'string' ? body.mediaId : '';
     if (!mediaId) return NextResponse.json({ error: 'Choose an album photo or video first.' }, { status: 400 });
 
-    const album = (await db.select({ id: albums.id, userId: albums.userId }).from(albums).where(eq(albums.id, albumId)).limit(1))[0];
+    const album = (await db
+      .select({ id: albums.id, userId: albums.userId })
+      .from(albums)
+      .where(and(eq(albums.id, albumId), isNull(albums.deletedAt)))
+      .limit(1))[0];
     if (!album) return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
 
     if (album.userId !== user.userId && !canModerate(user)) {
@@ -40,6 +45,10 @@ export async function PATCH(request: Request, { params }: RouteParams) {
     if (!media) return NextResponse.json({ error: 'The selected photo or video is not part of this album.' }, { status: 400 });
 
     await db.update(albums).set({ coverMediaId: mediaId, updatedAt: new Date() }).where(eq(albums.id, albumId));
+    invalidateCachePrefix('albums:');
+    invalidateCachePrefix('recommended:');
+    invalidateCachePrefix('connected:');
+    invalidateCachePrefix('uploads-acl:');
     return NextResponse.json({ success: true, coverMediaId: mediaId });
   } catch (error) {
     console.error('Set album cover error:', error);

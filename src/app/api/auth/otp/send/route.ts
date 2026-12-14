@@ -3,13 +3,13 @@ import crypto from 'crypto';
 import { db, ensureDbInitialized } from '@/db';
 import { emailOtps, users } from '@/db/schema';
 import { and, desc, eq, gte, isNull } from 'drizzle-orm';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { hashOtpCode } from '@/lib/auth';
 import { getConfiguredMailProvider, sendOtpEmail } from '@/lib/mailer';
 
 export async function POST(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'auth');
+    const rateCheck = await checkRateLimitAsync(request, 'auth');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }

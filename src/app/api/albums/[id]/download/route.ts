@@ -2,17 +2,28 @@ import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { albums, albumItems, mediaAssets, posts } from '@/db/schema';
 import { eq, inArray } from 'drizzle-orm';
-import { getCurrentUser, canModerate, canBypassPrivatePin, isAdmin, verifyPassword } from '@/lib/auth';
-import { isPinLocked, recordPinFailure, pinLockedResponse, checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import {
+  getCurrentUser,
+  canModerate,
+  canBypassPrivatePin,
+  isAdmin,
+  verifyPassword,
+  getPinActorKey,
+  hasAlbumAccessCookie,
+  setAlbumAccessCookie,
+} from '@/lib/auth';
+import {
+  getPinLockoutStatus,
+  recordPinFailure,
+  clearPinLockout,
+  checkRateLimitAsync,
+  createRateLimitResponse,
+} from '@/lib/ratelimit';
+import { computePinAttemptsRemaining, createPinLockedJsonResponse } from '@/lib/album-server';
 import path from 'path';
 import fs from 'fs';
-import { createRequire } from 'module';
 import { PassThrough, Readable } from 'stream';
-const require = createRequire(import.meta.url);
-const archiver = require('archiver') as unknown as (
-  format: 'zip',
-  options?: { store?: boolean }
-) => import('archiver').Archiver;
+import type { Archiver } from 'archiver';
 import { UPLOAD_DIR } from '@/lib/storage';
 import { canViewRestrictedAlbum, getAlbumRestriction, getRestrictedMediaModeratorsMap } from '@/lib/album-restrictions';
 import { getSiteSettings } from '@/lib/site-settings';
@@ -74,7 +85,7 @@ async function fetchSafeExternalImage(urlStr: string): Promise<{ buffer: Buffer;
 
 export async function GET(request: Request, { params }: RouteParams) {
   try {
-    const rateCheck = checkRateLimit(request, 'media');
+    const rateCheck = await checkRateLimitAsync(request, 'media');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
@@ -129,14 +140,43 @@ export async function GET(request: Request, { params }: RouteParams) {
     if (album.pinHash && !isOwner) {
       const adminCanBypass = canBypassPrivatePin(user);
       if (!adminCanBypass) {
+        const actorKey = getPinActorKey(request, user);
         if (!pin) {
-          return NextResponse.json({ error: 'PIN required to download this private album.' }, { status: 403 });
-        }
-        if (isPinLocked(request, id)) return pinLockedResponse();
-        const pinMatch = await verifyPassword(pin.trim(), album.pinHash);
-        if (!pinMatch) {
-          recordPinFailure(request, id);
-          return NextResponse.json({ error: 'Incorrect PIN.' }, { status: 403 });
+          const hasCookie = await hasAlbumAccessCookie(id);
+          if (!hasCookie) {
+            const lockout = await getPinLockoutStatus(id, actorKey);
+            if (lockout.locked) {
+              return createPinLockedJsonResponse(lockout);
+            }
+            return NextResponse.json(
+              { isProtected: true, error: 'PIN required to download this private album.' },
+              { status: 403 }
+            );
+          }
+        } else {
+          const lockout = await getPinLockoutStatus(id, actorKey);
+          if (lockout.locked) {
+            return createPinLockedJsonResponse(lockout);
+          }
+          const pinMatch = await verifyPassword(pin.trim(), album.pinHash);
+          if (!pinMatch) {
+            const status = await recordPinFailure(id, actorKey);
+            if (status.locked) {
+              return createPinLockedJsonResponse(status);
+            }
+            const attemptsRemaining =
+              status.attemptsRemaining ?? computePinAttemptsRemaining(status.failures);
+            return NextResponse.json(
+              {
+                isProtected: true,
+                attemptsRemaining,
+                error: `Incorrect PIN. ${attemptsRemaining} attempt${attemptsRemaining === 1 ? '' : 's'} remaining before temporary lock.`,
+              },
+              { status: 403 }
+            );
+          }
+          await clearPinLockout(id, actorKey);
+          await setAlbumAccessCookie(id);
         }
       }
     }
@@ -259,7 +299,19 @@ export async function GET(request: Request, { params }: RouteParams) {
     };
 
     try {
-      const archive = archiver('zip', { store: true });
+      const archiverMod = (await import('archiver')) as unknown as {
+        ZipArchive?: new (options?: { store?: boolean }) => Archiver;
+        default?:
+          | ((format: 'zip', options?: { store?: boolean }) => Archiver)
+          | { ZipArchive?: new (options?: { store?: boolean }) => Archiver };
+      };
+      const archive = archiverMod.ZipArchive
+        ? new archiverMod.ZipArchive({ store: true })
+        : typeof archiverMod.default === 'function'
+        ? archiverMod.default('zip', { store: true })
+        : new (archiverMod.default as { ZipArchive: new (options?: { store?: boolean }) => Archiver }).ZipArchive({
+            store: true,
+          });
       const output = new PassThrough();
       archive.pipe(output);
 

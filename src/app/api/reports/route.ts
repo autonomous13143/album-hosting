@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { reports, albums, posts, albumItems, moderationLogs, mediaAssets, users } from '@/db/schema';
-import { eq, desc, and, or, inArray, lte } from 'drizzle-orm';
+import { eq, desc, and, or, inArray, lte, count } from 'drizzle-orm';
 import { getCurrentUser, canModerate, isAdmin, getClientIp } from '@/lib/auth';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { invalidateCachePrefix } from '@/lib/cache';
 import { UPLOAD_DIR } from '@/lib/storage';
 import {
@@ -27,7 +27,7 @@ export type ReportCategory = (typeof VALID_REPORT_CATEGORIES)[number];
 
 export async function POST(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'api');
+    const rateCheck = await checkRateLimitAsync(request, 'api');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
@@ -114,6 +114,11 @@ let lastReportsPruneAt = 0;
 
 export async function GET(request: Request) {
   try {
+    const rateCheck = await checkRateLimitAsync(request, 'api');
+    if (!rateCheck.success) {
+      return createRateLimitResponse(rateCheck);
+    }
+
     await ensureDbInitialized();
     const currentUser = await getCurrentUser();
 
@@ -166,81 +171,149 @@ export async function GET(request: Request) {
     }
     const deduplicatedList = Array.from(groupedMap.values());
 
-    const enrichedReports = (
-      await Promise.all(
-        deduplicatedList.map(async (rep) => {
-          let albumInfo: {
-            id: string;
-            title: string;
-            slug: string;
-            type: string;
-            status: string;
-            visibility: string;
-            pinHash: string | null;
-            userId: string;
-            viewCount: number;
-            authorUsername: string;
-            mediaCount: number;
-            media: Array<{ id: string; mediaType: string; filePath: string; posterPath: string | null }>;
-          } | null = null;
-          if (rep.entityType === 'album') {
-            const matched = await db
-              .select({
-                id: albums.id,
-                title: albums.title,
-                slug: albums.slug,
-                type: albums.type,
-                status: albums.status,
-                visibility: albums.visibility,
-                pinHash: albums.pinHash,
-                userId: albums.userId,
-                viewCount: albums.viewCount,
-                authorUsername: users.username,
-              })
-              .from(albums)
-              .leftJoin(users, eq(albums.userId, users.id))
-              .where(eq(albums.id, rep.entityId))
-              .limit(1);
-            if (matched.length > 0) {
-              const found = matched[0];
-              // Strictly hide private (unlisted) and PIN-protected albums from non-admin moderators
-              if (!isAdminUser && (found.visibility !== 'public' || Boolean(found.pinHash))) {
-                return null;
-              }
-              const albumMedia = await db
-                .select({
-                  id: mediaAssets.id,
-                  mediaType: mediaAssets.mediaType,
-                  filePath: mediaAssets.filePath,
-                  posterPath: mediaAssets.posterPath,
-                })
-                .from(mediaAssets)
-                .where(eq(mediaAssets.albumId, rep.entityId))
-                .limit(20);
-              albumInfo = {
-                ...found,
-                pinHash: null,
-                authorUsername: found.authorUsername || 'anonymous',
-                mediaCount: albumMedia.length,
-                media: albumMedia,
-              };
-            }
-          }
-          return {
-            id: rep.id,
-            entityId: rep.entityId,
-            entityType: rep.entityType,
-            category: rep.category,
-            reason: rep.reason,
-            severity: rep.severity,
-            status: rep.status,
-            reportCount: rep.reportCount,
-            createdAt: rep.createdAt,
-            album: albumInfo,
-          };
+    const albumEntityIds = Array.from(
+      new Set(deduplicatedList.filter((r) => r.entityType === 'album').map((r) => r.entityId))
+    );
+
+    const albumRowMap = new Map<
+      string,
+      {
+        id: string;
+        title: string;
+        slug: string;
+        type: string;
+        status: string;
+        visibility: string;
+        pinHash: string | null;
+        userId: string;
+        viewCount: number;
+        authorUsername: string | null;
+      }
+    >();
+    const visibleAlbumIds: string[] = [];
+
+    if (albumEntityIds.length > 0) {
+      const matchedAlbums = await db
+        .select({
+          id: albums.id,
+          title: albums.title,
+          slug: albums.slug,
+          type: albums.type,
+          status: albums.status,
+          visibility: albums.visibility,
+          pinHash: albums.pinHash,
+          userId: albums.userId,
+          viewCount: albums.viewCount,
+          authorUsername: users.username,
         })
-      )
-    ).filter((r) => r !== null);
+        .from(albums)
+        .leftJoin(users, eq(albums.userId, users.id))
+        .where(inArray(albums.id, albumEntityIds));
+
+      for (const found of matchedAlbums) {
+        albumRowMap.set(found.id, found);
+        if (isAdminUser || (found.visibility === 'public' && !found.pinHash)) {
+          visibleAlbumIds.push(found.id);
+        }
+      }
+    }
+
+    const mediaCountMap = new Map<string, number>();
+    const mediaListMap = new Map<
+      string,
+      Array<{ id: string; mediaType: string; filePath: string; posterPath: string | null }>
+    >();
+
+    if (visibleAlbumIds.length > 0) {
+      const [mediaCountRows, albumMediaRows] = await Promise.all([
+        db
+          .select({
+            albumId: mediaAssets.albumId,
+            count: count(mediaAssets.id),
+          })
+          .from(mediaAssets)
+          .where(inArray(mediaAssets.albumId, visibleAlbumIds))
+          .groupBy(mediaAssets.albumId),
+        db
+          .select({
+            id: mediaAssets.id,
+            albumId: mediaAssets.albumId,
+            mediaType: mediaAssets.mediaType,
+            filePath: mediaAssets.filePath,
+            posterPath: mediaAssets.posterPath,
+          })
+          .from(mediaAssets)
+          .where(inArray(mediaAssets.albumId, visibleAlbumIds)),
+      ]);
+
+      for (const row of mediaCountRows) {
+        if (row.albumId) mediaCountMap.set(row.albumId, Number(row.count) || 0);
+      }
+
+      for (const m of albumMediaRows) {
+        if (!m.albumId) continue;
+        const list = mediaListMap.get(m.albumId) || [];
+        if (list.length < 20) {
+          list.push({
+            id: m.id,
+            mediaType: m.mediaType,
+            filePath: m.filePath,
+            posterPath: m.posterPath,
+          });
+          mediaListMap.set(m.albumId, list);
+        }
+      }
+    }
+
+    const enrichedReports = deduplicatedList
+      .map((rep) => {
+        let albumInfo: {
+          id: string;
+          title: string;
+          slug: string;
+          type: string;
+          status: string;
+          visibility: string;
+          pinHash: string | null;
+          userId: string;
+          viewCount: number;
+          authorUsername: string;
+          mediaCount: number;
+          media: Array<{ id: string; mediaType: string; filePath: string; posterPath: string | null }>;
+        } | null = null;
+
+        if (rep.entityType === 'album') {
+          const found = albumRowMap.get(rep.entityId);
+          if (found) {
+            // Strictly hide private (unlisted) and PIN-protected albums from non-admin moderators
+            if (!isAdminUser && (found.visibility !== 'public' || Boolean(found.pinHash))) {
+              return null;
+            }
+            const albumMedia = mediaListMap.get(rep.entityId) || [];
+            albumInfo = {
+              ...found,
+              pinHash: null,
+              authorUsername: found.authorUsername || 'anonymous',
+              mediaCount: mediaCountMap.get(rep.entityId) ?? albumMedia.length,
+              media: albumMedia,
+            };
+          }
+        }
+
+        return {
+          id: rep.id,
+          entityId: rep.entityId,
+          entityType: rep.entityType,
+          category: rep.category,
+          reason: rep.reason,
+          severity: rep.severity,
+          status: rep.status,
+          reportCount: rep.reportCount,
+          createdAt: rep.createdAt,
+          album: albumInfo,
+        };
+      })
+      .filter((r) => r !== null);
 
     return NextResponse.json({
       reports: enrichedReports,

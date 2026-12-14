@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
+import { ensureDbInitialized } from '@/db';
 import { getCurrentUser, getClientIp } from '@/lib/auth';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import {
   buildBlockedWarningMessage,
   checkExternalUrlBlocked,
@@ -10,12 +11,19 @@ import {
 
 export async function POST(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'upload');
+    const rateCheck = await checkRateLimitAsync(request, 'upload');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
 
-    const body = await request.json();
+    let body: Record<string, unknown>;
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON payload.' }, { status: 400 });
+    }
+
+    await ensureDbInitialized();
     const sha256 = typeof body.sha256 === 'string' ? body.sha256.trim().toLowerCase() : '';
     const externalUrl = typeof body.externalUrl === 'string' ? body.externalUrl.trim() : '';
 
@@ -69,6 +77,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ blocked: false });
   } catch (error) {
     console.error('Upload preflight error:', error);
-    return NextResponse.json({ blocked: false });
+    return NextResponse.json({ error: 'Preflight check failed.' }, { status: 500 });
   }
 }

@@ -3,13 +3,13 @@ import path from 'path';
 import { UPLOAD_DIR } from '@/lib/storage';
 import { db, ensureDbInitialized } from '@/db';
 import { albums, albumItems, mediaAssets, posts, siteAnnouncements, users } from '@/db/schema';
-import { eq, or } from 'drizzle-orm';
+import { eq, inArray, or } from 'drizzle-orm';
 import { getCurrentUser, canModerate, isAdmin, canBypassPrivatePin, hasAlbumAccessCookie } from '@/lib/auth';
 import { cookies } from 'next/headers';
 import crypto from 'crypto';
 import { canViewRestrictedAlbum, getAlbumRestriction, getMediaRestrictionModerator } from '@/lib/album-restrictions';
 import { getCached, setCached } from '@/lib/cache';
-import { checkRateLimit, createRateLimitResponse, isAllowedMediaReferer } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse, isAllowedMediaReferer } from '@/lib/ratelimit';
 import { getConfiguredSiteUrl } from '@/lib/seo';
 
 const STREAM_HIGH_WATER_MARK = 64 * 1024;
@@ -75,17 +75,19 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ file: string }> }
 ) {
-  const rateCheck = checkRateLimit(request, 'media');
+  const rateCheck = await checkRateLimitAsync(request, 'media');
   if (!rateCheck.success) {
     return createRateLimitResponse(rateCheck);
   }
 
   await ensureDbInitialized();
   const { file } = await params;
-  // basename() blocks ../ traversal; only allowlisted extensions are ever served (no html/svg/js).
+  // basename() blocks ../ traversal and .chunks staging; only allowlisted extensions are ever served (no html/svg/js).
   const name = path.basename(file);
   const type = MIME_BY_EXT[path.extname(name).toLowerCase()];
-  if (name !== file || !type) return new Response('Not found', { status: 404 });
+  if (name !== file || file.includes('.chunks') || name.startsWith('.') || !type) {
+    return new Response('Not found', { status: 404 });
+  }
 
   if (!isAllowedMediaReferer(request, name, getConfiguredSiteUrl())) {
     return new Response('Forbidden', { status: 403 });
@@ -97,100 +99,132 @@ export async function GET(
   let isPublicCacheable = Boolean(cachedPublic?.publicCacheable);
   if (!isPublicCacheable) {
     const publicPath = `/uploads/${name}`;
-    const asset = (
-      await db
-        .select()
-        .from(mediaAssets)
-        .where(or(eq(mediaAssets.filePath, publicPath), eq(mediaAssets.posterPath, publicPath)))
-        .limit(1)
-    )[0];
-    if (!asset) return new Response('Not found', { status: 404 });
+    const matchingAssets = await db
+      .select()
+      .from(mediaAssets)
+      .where(or(eq(mediaAssets.filePath, publicPath), eq(mediaAssets.posterPath, publicPath)));
+    if (matchingAssets.length === 0) return new Response('Not found', { status: 404 });
 
     const user = await getCurrentUser();
     const isStaff = canModerate(user);
-    if (!asset.albumId && !asset.postId && !isStaff) {
-      const avatarOwner = (
-        await db.select({ id: users.id }).from(users).where(eq(users.avatarUrl, publicPath)).limit(1)
-      )[0];
-      const activeAnnouncement = (
-        await db.select({ imageUrls: siteAnnouncements.imageUrls }).from(siteAnnouncements).where(eq(siteAnnouncements.isActive, 1)).limit(1)
-      )[0];
-      const inAnnouncement = Boolean(
-        activeAnnouncement?.imageUrls && activeAnnouncement.imageUrls.includes(publicPath)
-      );
-      if (!avatarOwner && !inAnnouncement) {
-        const uploadCookie = (await cookies()).get('media_upload_session')?.value;
-        const sessionHash = uploadCookie ? crypto.createHash('sha256').update(uploadCookie).digest('hex') : null;
-        const isUploadOwner = user
-          ? asset.uploaderId === user.userId
-          : !!sessionHash && asset.uploadSessionHash === sessionHash;
-        if (!isUploadOwner) return new Response('Not found', { status: 404 });
+
+    const postIds = Array.from(
+      new Set(matchingAssets.map((a) => a.postId).filter((v): v is string => Boolean(v)))
+    );
+    const postRows = postIds.length > 0
+      ? await db.select().from(posts).where(inArray(posts.id, postIds))
+      : [];
+    const postMap = new Map(postRows.map((p) => [p.id, p]));
+
+    const missingAlbumPostIds = postIds.filter((pid) => {
+      const a = matchingAssets.find((m) => m.postId === pid);
+      return a && !a.albumId;
+    });
+    const itemRows = missingAlbumPostIds.length > 0
+      ? await db.select().from(albumItems).where(inArray(albumItems.postId, missingAlbumPostIds))
+      : [];
+    const postToAlbumMap = new Map(itemRows.map((it) => [it.postId, it.albumId]));
+
+    const albumIds = Array.from(
+      new Set(
+        matchingAssets
+          .map((a) => a.albumId ?? (a.postId ? postToAlbumMap.get(a.postId) ?? null : null))
+          .filter((v): v is string => Boolean(v))
+      )
+    );
+    const albumRows = albumIds.length > 0
+      ? await db.select().from(albums).where(inArray(albums.id, albumIds))
+      : [];
+    const albumMap = new Map(albumRows.map((al) => [al.id, al]));
+
+    let granted = false;
+    let sawPinForbidden = false;
+
+    for (const asset of matchingAssets) {
+      if (!asset.albumId && !asset.postId && !isStaff) {
+        const avatarOwner = (
+          await db.select({ id: users.id }).from(users).where(eq(users.avatarUrl, publicPath)).limit(1)
+        )[0];
+        const activeAnnouncement = (
+          await db.select({ imageUrls: siteAnnouncements.imageUrls }).from(siteAnnouncements).where(eq(siteAnnouncements.isActive, 1)).limit(1)
+        )[0];
+        const inAnnouncement = Boolean(
+          activeAnnouncement?.imageUrls && activeAnnouncement.imageUrls.includes(publicPath)
+        );
+        if (!avatarOwner && !inAnnouncement) {
+          const uploadCookie = (await cookies()).get('media_upload_session')?.value;
+          const sessionHash = uploadCookie ? crypto.createHash('sha256').update(uploadCookie).digest('hex') : null;
+          const isUploadOwner = user
+            ? asset.uploaderId === user.userId
+            : !!sessionHash && asset.uploadSessionHash === sessionHash;
+          if (!isUploadOwner) continue;
+        }
       }
+
+      const post = asset.postId ? postMap.get(asset.postId) : undefined;
+      const postStatus = post?.status ?? null;
+      const postOwner = post?.userId ?? null;
+      const albumId = asset.albumId ?? (asset.postId ? postToAlbumMap.get(asset.postId) ?? null : null);
+      const album = albumId ? albumMap.get(albumId) : undefined;
+
+      const isOwner = !!user && (user.userId === album?.userId || user.userId === postOwner);
+      if (album?.deletedAt && !isAdmin(user)) continue;
+
+      if (album?.status === 'restricted') {
+        const restriction = await getAlbumRestriction(album.id);
+        if (!canViewRestrictedAlbum(user, album.userId, restriction?.moderatorId)) {
+          continue;
+        }
+      }
+      if (postStatus === 'restricted' && (!album || album.status !== 'restricted')) {
+        const mediaRestriction = await getMediaRestrictionModerator(asset.id, asset.postId);
+        const ownerId = postOwner || album?.userId || '';
+        if (!canViewRestrictedAlbum(user, ownerId, mediaRestriction?.moderatorId)) {
+          continue;
+        }
+      }
+      if (album && album.visibility !== 'public' && !album.pinHash && !isOwner && !isAdmin(user)) {
+        continue;
+      }
+      if (!isStaff && !isOwner) {
+        const now = new Date();
+        const albumOk =
+          !album ||
+          album.status === 'approved' ||
+          (album.status === 'staging' && !!album.stagingReleaseAt && album.stagingReleaseAt <= now);
+        const postOk =
+          postStatus === null ||
+          postStatus === 'approved' ||
+          (!!album && album.status === 'approved' && postStatus !== 'restricted' && postStatus !== 'rejected');
+        if (!albumOk || !postOk) continue;
+        if (album?.autoDeleteAt && album.autoDeleteAt <= now) continue;
+      }
+      if (postStatus === 'rejected' && !isStaff && !isOwner) {
+        continue;
+      }
+      if (album?.pinHash && !canBypassPrivatePin(user) && !isOwner && !(await hasAlbumAccessCookie(album.id))) {
+        sawPinForbidden = true;
+        continue;
+      }
+
+      granted = true;
+      if (
+        !!album &&
+        album.status === 'approved' &&
+        album.visibility === 'public' &&
+        !album.pinHash &&
+        !album.autoDeleteAt &&
+        !album.deletedAt &&
+        (postStatus === null || postStatus === 'approved')
+      ) {
+        isPublicCacheable = true;
+      }
+      break;
     }
 
-    let albumId = asset.albumId;
-    let postStatus: string | null = null;
-    let postOwner: string | null = null;
-    if (asset.postId) {
-      const post = (await db.select().from(posts).where(eq(posts.id, asset.postId)).limit(1))[0];
-      postStatus = post?.status ?? null;
-      postOwner = post?.userId ?? null;
-      if (!albumId) {
-        albumId = (await db.select().from(albumItems).where(eq(albumItems.postId, asset.postId)).limit(1))[0]?.albumId ?? null;
-      }
+    if (!granted) {
+      return new Response(sawPinForbidden ? 'Forbidden' : 'Not found', { status: sawPinForbidden ? 403 : 404 });
     }
-    const album = albumId ? (await db.select().from(albums).where(eq(albums.id, albumId)).limit(1))[0] : undefined;
-
-    const isOwner = !!user && (user.userId === album?.userId || user.userId === postOwner);
-    if (album?.deletedAt && !isAdmin(user)) {
-      return new Response('Not found', { status: 404 });
-    }
-    if (album?.status === 'restricted') {
-      const restriction = await getAlbumRestriction(album.id);
-      if (!canViewRestrictedAlbum(user, album.userId, restriction?.moderatorId)) {
-        return new Response('Not found', { status: 404 });
-      }
-    }
-    if (postStatus === 'restricted' && (!album || album.status !== 'restricted')) {
-      const mediaRestriction = await getMediaRestrictionModerator(asset.id, asset.postId);
-      const ownerId = postOwner || album?.userId || '';
-      if (!canViewRestrictedAlbum(user, ownerId, mediaRestriction?.moderatorId)) {
-        return new Response('Not found', { status: 404 });
-      }
-    }
-    if (album?.visibility !== 'public' && !isOwner && !isAdmin(user)) {
-      return new Response('Not found', { status: 404 });
-    }
-    if (!isStaff && !isOwner) {
-      const now = new Date();
-      const albumOk =
-        !album ||
-        album.status === 'approved' ||
-        (album.status === 'staging' && !!album.stagingReleaseAt && album.stagingReleaseAt <= now);
-      const postOk =
-        postStatus === null ||
-        postStatus === 'approved' ||
-        (!!album && album.status === 'approved' && postStatus !== 'restricted' && postStatus !== 'rejected');
-      if (!albumOk || !postOk) return new Response('Not found', { status: 404 });
-      if (album?.autoDeleteAt && album.autoDeleteAt <= now) return new Response('Not found', { status: 404 });
-    }
-    // Single/multiple restricted items remain hidden from non-owning/non-restricting staff even on approved albums
-    if (postStatus === 'rejected' && !isStaff && !isOwner) {
-      return new Response('Not found', { status: 404 });
-    }
-    // PIN-protected albums: only admin, the owner, or someone who passed the PIN check (signed cookie).
-    if (album?.pinHash && !canBypassPrivatePin(user) && !isOwner && !(await hasAlbumAccessCookie(album.id))) {
-      return new Response('Forbidden', { status: 403 });
-    }
-
-    isPublicCacheable =
-      !!album &&
-      album.status === 'approved' &&
-      album.visibility === 'public' &&
-      !album.pinHash &&
-      !album.autoDeleteAt &&
-      !album.deletedAt &&
-      (postStatus === null || postStatus === 'approved');
 
     if (isPublicCacheable) {
       setCached(aclCacheKey, { publicCacheable: true }, 20_000);

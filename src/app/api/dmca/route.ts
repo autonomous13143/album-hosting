@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
-import { dmcaTickets, dmcaMessages, albums, posts, albumItems, mediaAssets, moderationLogs } from '@/db/schema';
-import { eq, asc, or, inArray, like } from 'drizzle-orm';
+import { dmcaTickets, dmcaMessages, albums, posts, albumItems, mediaAssets, moderationLogs, users, siteAnnouncements } from '@/db/schema';
+import { eq, asc, or, inArray, like, and, isNull, notInArray } from 'drizzle-orm';
 import { getCurrentUser, canModerate, isAdmin } from '@/lib/auth';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { invalidateCachePrefix } from '@/lib/cache';
 import { collectAlbumFiles, removeFiles } from '@/lib/purge';
 import { UPLOAD_DIR } from '@/lib/storage';
@@ -159,7 +159,7 @@ function noStoreJson(body: unknown, init?: { status?: number }) {
 
 export async function POST(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'dmca');
+    const rateCheck = await checkRateLimitAsync(request, 'dmca');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
@@ -428,7 +428,73 @@ export async function POST(request: Request) {
             if (postIds.length > 0) {
               await db.update(posts).set({ status: 'restricted', updatedAt: now }).where(inArray(posts.id, postIds));
             }
-            await removeFiles(paths);
+
+            let pathsToPurge = paths;
+            if (paths.length > 0) {
+              const lookupCandidates = new Set<string>();
+              for (const p of paths) {
+                lookupCandidates.add(p);
+                if (!p.startsWith('http://') && !p.startsWith('https://')) {
+                  lookupCandidates.add(`/uploads/${path.basename(p)}`);
+                }
+              }
+              const candidates = Array.from(lookupCandidates);
+              const activeRefs = new Set<string>();
+
+              const otherActiveAlbumAssets = await db
+                .select({ filePath: mediaAssets.filePath, posterPath: mediaAssets.posterPath })
+                .from(mediaAssets)
+                .innerJoin(albums, eq(mediaAssets.albumId, albums.id))
+                .where(
+                  and(
+                    notInArray(albums.id, targetAlbumIds),
+                    isNull(albums.deletedAt),
+                    or(inArray(mediaAssets.filePath, candidates), inArray(mediaAssets.posterPath, candidates))
+                  )
+                );
+              for (const row of otherActiveAlbumAssets) {
+                if (row.filePath) activeRefs.add(row.filePath);
+                if (row.posterPath) activeRefs.add(row.posterPath);
+              }
+
+              const avatarRefs = await db
+                .select({ avatarUrl: users.avatarUrl })
+                .from(users)
+                .where(inArray(users.avatarUrl, candidates));
+              for (const row of avatarRefs) {
+                if (row.avatarUrl) activeRefs.add(row.avatarUrl);
+              }
+
+              const announcements = await db
+                .select({ imageUrls: siteAnnouncements.imageUrls })
+                .from(siteAnnouncements);
+              for (const row of announcements) {
+                if (!row.imageUrls) continue;
+                try {
+                  const parsed = JSON.parse(row.imageUrls) as unknown;
+                  if (Array.isArray(parsed)) {
+                    for (const url of parsed) {
+                      if (typeof url === 'string') activeRefs.add(url);
+                    }
+                  }
+                } catch {
+                  if (typeof row.imageUrls === 'string') activeRefs.add(row.imageUrls);
+                }
+              }
+
+              pathsToPurge = paths.filter((p) => {
+                if (activeRefs.has(p)) return false;
+                if (!p.startsWith('http://') && !p.startsWith('https://')) {
+                  const canonical = `/uploads/${path.basename(p)}`;
+                  if (activeRefs.has(canonical)) return false;
+                }
+                return true;
+              });
+            }
+
+            if (pathsToPurge.length > 0) {
+              await removeFiles(pathsToPurge, { skipRefCheck: true });
+            }
 
             await db.insert(moderationLogs).values({
               id: crypto.randomUUID(),
@@ -607,7 +673,7 @@ export async function POST(request: Request) {
 
 export async function GET(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'dmca');
+    const rateCheck = await checkRateLimitAsync(request, 'dmca');
     if (!rateCheck.success) return createRateLimitResponse(rateCheck);
 
     await ensureDbInitialized();

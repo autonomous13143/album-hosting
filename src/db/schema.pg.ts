@@ -318,3 +318,14 @@ export const userStrikes = pgTable('user_strikes', {
   index('idx_user_strikes_user').on(t.userId, t.createdAt),
   index('idx_user_strikes_ip').on(t.ipAddress, t.createdAt),
 ]);
+
+export const pinLockouts = pgTable('pin_lockouts', {
+  id: text('id').primaryKey(),
+  albumId: text('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
+  actorKey: text('actor_key').notNull(),
+  failures: integer('failures').notNull().default(0),
+  lockedUntil: timestamp('locked_until', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+}, (t) => [
+  uniqueIndex('idx_pin_lockouts_album_actor').on(t.albumId, t.actorKey),
+]);

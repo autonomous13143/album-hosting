@@ -1,10 +1,11 @@
 import { Worker } from 'bullmq';
+import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { eq, inArray } from 'drizzle-orm';
 import { db, ensureDbInitialized } from '../db';
 import { albums, albumItems, mediaAssets, moderationLogs, posts } from '../db/schema';
-import { UPLOAD_DIR, deleteUploadedFile } from '../lib/storage';
+import { UPLOAD_DIR, deleteUploadedFile, purgeStaleChunkSessions } from '../lib/storage';
 import { deleteObjectFromR2 } from '../lib/r2';
 import {
   checkPerceptualHashBlocked,
@@ -102,5 +103,33 @@ const worker = new Worker<MediaJobPayload>(
 worker.on('failed', (job, err) => {
   console.error(`[media-worker] job ${job?.id} failed:`, err);
 });
+
+void purgeStaleChunkSessions().catch((err) => {
+  console.error('[media-worker] initial chunk purge failed:', err);
+});
+
+const chunkCleanupTimer = setInterval(() => {
+  void purgeStaleChunkSessions().catch((err) => {
+    console.error('[media-worker] periodic chunk purge failed:', err);
+  });
+}, 60 * 60 * 1000);
+chunkCleanupTimer.unref?.();
+
+let shuttingDown = false;
+async function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  clearInterval(chunkCleanupTimer);
+  console.log(`[media-worker] received ${signal}, closing worker...`);
+  try {
+    await worker.close();
+  } catch (err) {
+    console.error('[media-worker] error closing worker:', err);
+  }
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
 
 console.log('[media-worker] listening for jobs...');

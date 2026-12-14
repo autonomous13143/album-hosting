@@ -2,24 +2,43 @@ import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { users } from '@/db/schema';
 import { eq, or } from 'drizzle-orm';
-import { hashPassword, createSessionToken, COOKIE_NAME, shouldUseSecureCookie } from '@/lib/auth';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { hashPassword, createSessionToken, COOKIE_NAME, getClientIp, shouldUseSecureCookie } from '@/lib/auth';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import crypto from 'crypto';
+
+const USERNAME_REGEX = /^[a-z0-9_.-]{3,30}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function POST(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'auth');
+    const rateCheck = await checkRateLimitAsync(request, 'auth');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
 
     await ensureDbInitialized();
     const body = await request.json();
-    const { username, email, password } = body;
+    const rawUsername = typeof body.username === 'string' ? body.username.toLowerCase().trim() : '';
+    const rawEmail = typeof body.email === 'string' ? body.email.toLowerCase().trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
 
-    if (!username || !email || !password) {
+    if (!rawUsername || !rawEmail || !password) {
       return NextResponse.json(
         { error: 'Username, email, and password are required.' },
+        { status: 400 }
+      );
+    }
+
+    if (!USERNAME_REGEX.test(rawUsername)) {
+      return NextResponse.json(
+        { error: 'Username must be 3–30 characters using only lowercase letters, numbers, dots, underscores, or hyphens.' },
+        { status: 400 }
+      );
+    }
+
+    if (!EMAIL_REGEX.test(rawEmail) || rawEmail.length > 254) {
+      return NextResponse.json(
+        { error: 'Please enter a valid email address.' },
         { status: 400 }
       );
     }
@@ -35,7 +54,7 @@ export async function POST(request: Request) {
     const existing = await db
       .select()
       .from(users)
-      .where(or(eq(users.email, email.toLowerCase()), eq(users.username, username.toLowerCase())))
+      .where(or(eq(users.email, rawEmail), eq(users.username, rawUsername)))
       .limit(1);
 
     if (existing.length > 0) {
@@ -47,15 +66,19 @@ export async function POST(request: Request) {
 
     const passwordHash = await hashPassword(password);
     const userId = crypto.randomUUID();
+    const now = new Date();
+    const clientIp = getClientIp(request);
 
     const newUser = {
       id: userId,
-      username: username.toLowerCase().trim(),
-      email: email.toLowerCase().trim(),
+      username: rawUsername,
+      email: rawEmail,
       passwordHash,
       role: 'user' as const,
       status: 'active' as const,
-      createdAt: new Date(),
+      ipAddress: clientIp,
+      lastActiveAt: now,
+      createdAt: now,
     };
 
     await db.insert(users).values(newUser);

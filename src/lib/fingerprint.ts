@@ -7,12 +7,26 @@ import sharp from 'sharp';
 import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
 import { db, ensureDbInitialized } from '@/db';
 import { blockedMediaFingerprints, userStrikes } from '@/db/schema';
+import { UPLOAD_DIR } from '@/lib/storage';
 
 export type BlockCategory = 'dmca' | 'non_consensual' | 'csam_illegal' | 'other';
 
 export const FINGERPRINT_TTL_DAYS = 90;
 export const FINGERPRINT_TTL_MS = FINGERPRINT_TTL_DAYS * 24 * 60 * 60 * 1000;
-export const DMCA_HASH_DIR = process.env.DMCA_HASH_DIR || path.join(process.cwd(), 'dmca-hashes');
+export const DMCA_HASH_DIR = path.resolve(process.env.DMCA_HASH_DIR || path.join(process.cwd(), 'dmca-hashes'));
+
+export function assertSeparatedDmcaDir(dmcaDir = DMCA_HASH_DIR, uploadDir = UPLOAD_DIR): string {
+  const resolvedDmca = path.resolve(dmcaDir);
+  const resolvedUpload = path.resolve(uploadDir);
+  if (
+    resolvedDmca === resolvedUpload ||
+    resolvedDmca.startsWith(resolvedUpload + path.sep) ||
+    resolvedUpload.startsWith(resolvedDmca + path.sep)
+  ) {
+    throw new Error(`DMCA_HASH_DIR (${resolvedDmca}) must be strictly separate from UPLOAD_DIR (${resolvedUpload}).`);
+  }
+  return resolvedDmca;
+}
 
 export interface FingerprintMatch {
   matched: boolean;
@@ -260,6 +274,22 @@ export async function checkPerceptualHashBlocked(
   return bestMatch;
 }
 
+let registerFingerprintLockChain: Promise<void> = Promise.resolve();
+
+async function withRegisterFingerprintLock<T>(fn: () => Promise<T>): Promise<T> {
+  const previous = registerFingerprintLockChain;
+  let release!: () => void;
+  registerFingerprintLockChain = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
 /**
  * Registers a takedown hash with a strict 90-day expiry for ALL categories
  * (no permanent blocks, no sliding extension on re-upload) and writes a lightweight
@@ -277,55 +307,107 @@ export async function registerBlockedFingerprint(input: {
   blockedBy?: string | null;
   expiresAt?: Date;
 }): Promise<string> {
-  await ensureDbInitialized();
-  const id = crypto.randomUUID();
-  const now = new Date();
-  const expiresAt = input.expiresAt ?? new Date(now.getTime() + FINGERPRINT_TTL_MS);
-  const sha256 = input.sha256 ? input.sha256.toLowerCase() : null;
-  const externalUrlHash = input.externalUrl ? hashCanonicalUrl(input.externalUrl) : null;
+  const dmcaDir = assertSeparatedDmcaDir();
+  return withRegisterFingerprintLock(async () => {
+    await ensureDbInitialized();
+    const now = new Date();
+    const expiresAt = input.expiresAt ?? new Date(now.getTime() + FINGERPRINT_TTL_MS);
+    const sha256 = input.sha256 ? input.sha256.toLowerCase() : null;
+    const perceptualHash = input.perceptualHash || null;
+    const externalUrlHash = input.externalUrl ? hashCanonicalUrl(input.externalUrl) : null;
 
-  await db.insert(blockedMediaFingerprints).values({
-    id,
-    sha256,
-    perceptualHash: input.perceptualHash || null,
-    externalUrlHash,
-    mediaType: input.mediaType,
-    category: input.category,
-    reason: input.reason || null,
-    sourceTicketId: input.sourceTicketId || null,
-    sourceReportId: input.sourceReportId || null,
-    blockedBy: input.blockedBy || null,
-    isActive: 1,
-    expiresAt,
-    createdAt: now,
+    const matchConditions = [];
+    if (sha256) {
+      matchConditions.push(eq(blockedMediaFingerprints.sha256, sha256));
+    }
+    if (externalUrlHash) {
+      matchConditions.push(eq(blockedMediaFingerprints.externalUrlHash, externalUrlHash));
+    }
+    if (perceptualHash) {
+      matchConditions.push(
+        and(
+          eq(blockedMediaFingerprints.perceptualHash, perceptualHash),
+          eq(blockedMediaFingerprints.mediaType, input.mediaType)
+        )
+      );
+    }
+
+    if (matchConditions.length > 0) {
+      const candidates = await db
+        .select({
+          id: blockedMediaFingerprints.id,
+          sha256: blockedMediaFingerprints.sha256,
+          perceptualHash: blockedMediaFingerprints.perceptualHash,
+          externalUrlHash: blockedMediaFingerprints.externalUrlHash,
+        })
+        .from(blockedMediaFingerprints)
+        .where(
+          and(
+            eq(blockedMediaFingerprints.isActive, 1),
+            or(isNull(blockedMediaFingerprints.expiresAt), gt(blockedMediaFingerprints.expiresAt, now)),
+            or(...matchConditions)
+          )
+        )
+        .limit(10);
+
+      const exactDup = candidates.find((row) => {
+        if (sha256 && row.sha256 === sha256) return true;
+        if (sha256 && row.sha256 && row.sha256 !== sha256) return false;
+        if (externalUrlHash && row.externalUrlHash === externalUrlHash) return true;
+        if (perceptualHash && row.perceptualHash === perceptualHash) return true;
+        return false;
+      });
+
+      if (exactDup) {
+        return exactDup.id;
+      }
+    }
+
+    const id = crypto.randomUUID();
+
+    await db.insert(blockedMediaFingerprints).values({
+      id,
+      sha256,
+      perceptualHash,
+      externalUrlHash,
+      mediaType: input.mediaType,
+      category: input.category,
+      reason: input.reason || null,
+      sourceTicketId: input.sourceTicketId || null,
+      sourceReportId: input.sourceReportId || null,
+      blockedBy: input.blockedBy || null,
+      isActive: 1,
+      expiresAt,
+      createdAt: now,
+    });
+
+    // Persist lightweight JSON hash manifest in isolated DMCA_HASH_DIR (never raw media files)
+    try {
+      await fs.promises.mkdir(dmcaDir, { recursive: true });
+      const manifestPath = path.join(dmcaDir, `${id}.json`);
+      await fs.promises.writeFile(
+        manifestPath,
+        JSON.stringify({
+          id,
+          sha256,
+          perceptualHash,
+          externalUrlHash,
+          mediaType: input.mediaType,
+          category: input.category,
+          reason: input.reason || null,
+          sourceTicketId: input.sourceTicketId || null,
+          sourceReportId: input.sourceReportId || null,
+          createdAt: now.toISOString(),
+          expiresAt: expiresAt.toISOString(),
+        }),
+        'utf8'
+      );
+    } catch {
+      // Non-fatal in read-only or ephemeral environments
+    }
+
+    return id;
   });
-
-  // Persist lightweight JSON hash manifest in isolated DMCA_HASH_DIR (never raw media files)
-  try {
-    await fs.promises.mkdir(DMCA_HASH_DIR, { recursive: true });
-    const manifestPath = path.join(DMCA_HASH_DIR, `${id}.json`);
-    await fs.promises.writeFile(
-      manifestPath,
-      JSON.stringify({
-        id,
-        sha256,
-        perceptualHash: input.perceptualHash || null,
-        externalUrlHash,
-        mediaType: input.mediaType,
-        category: input.category,
-        reason: input.reason || null,
-        sourceTicketId: input.sourceTicketId || null,
-        sourceReportId: input.sourceReportId || null,
-        createdAt: now.toISOString(),
-        expiresAt: expiresAt.toISOString(),
-      }),
-      'utf8'
-    );
-  } catch {
-    // Non-fatal in read-only or ephemeral environments
-  }
-
-  return id;
 }
 
 export async function deactivateFingerprintById(id: string): Promise<void> {

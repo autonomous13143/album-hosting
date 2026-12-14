@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { savedAlbums, albums } from '@/db/schema';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, isNull } from 'drizzle-orm';
 import { getCurrentUser } from '@/lib/auth';
 import crypto from 'crypto';
 
@@ -43,7 +43,11 @@ export async function POST(request: Request, { params }: RouteParams) {
     }
 
     // Verify album exists
-    const albumList = await db.select().from(albums).where(eq(albums.id, id)).limit(1);
+    const albumList = await db
+      .select()
+      .from(albums)
+      .where(and(eq(albums.id, id), isNull(albums.deletedAt)))
+      .limit(1);
     if (albumList.length === 0) {
       return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
     }

@@ -3,7 +3,7 @@ import { db, ensureDbInitialized } from '@/db';
 import { chatMessages } from '@/db/schema';
 import { eq, desc } from 'drizzle-orm';
 import { getCurrentUser, canModerate } from '@/lib/auth';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import crypto from 'crypto';
 
 export async function GET(request: Request) {
@@ -49,7 +49,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'chat');
+    const rateCheck = await checkRateLimitAsync(request, 'chat');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }

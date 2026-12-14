@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { db, ensureDbInitialized } from '@/db';
 import { albums, users, dmcaTickets, dmcaMessages, reports, views, mediaAssets } from '@/db/schema';
-import { eq, sql, asc, and, gte } from 'drizzle-orm';
+import { eq, sql, asc, and, gte, lt } from 'drizzle-orm';
 import { seedInitialUsers, getClientIp } from './auth';
 import { isCompletedDmcaStatus, isPendingDmcaStatus, getNormalizedDmcaStatus } from './dmca';
 import { MAX_IMAGE_SIZE, MAX_VIDEO_SIZE } from './storage';
@@ -178,11 +178,11 @@ describe('Version 1 Advanced Features & Moderation Enforcement', () => {
         createdAt: fortyDaysAgo,
       });
 
-      const thirtyDaysCutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
-      await db.run(sql`
-        UPDATE users SET role = 'user', is_mod_highlighted = 0
-        WHERE role = 'moderator' AND last_active_at < ${thirtyDaysCutoff}
-      `);
+      const thirtyDaysCutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      await db
+        .update(users)
+        .set({ role: 'user', isModHighlighted: 0 })
+        .where(and(eq(users.role, 'moderator'), lt(users.lastActiveAt, thirtyDaysCutoff)));
 
       const demoted = await db.select().from(users).where(eq(users.id, inactiveModId)).limit(1);
       expect(demoted[0].role).toBe('user');
@@ -208,10 +208,10 @@ describe('Version 1 Advanced Features & Moderation Enforcement', () => {
         updatedAt: hundredDaysAgo,
       });
 
-      const ninetyDaysCutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
-      await db.run(sql`
-        DELETE FROM dmca_tickets WHERE created_at < ${ninetyDaysCutoff} AND status = 'closed'
-      `);
+      const ninetyDaysCutoff = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+      await db
+        .delete(dmcaTickets)
+        .where(and(lt(dmcaTickets.createdAt, ninetyDaysCutoff), eq(dmcaTickets.status, 'closed')));
 
       const remaining = await db.select().from(dmcaTickets).where(eq(dmcaTickets.id, ticketId));
       expect(remaining.length).toBe(0);

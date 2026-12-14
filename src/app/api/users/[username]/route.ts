@@ -32,7 +32,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
     const isOwner = !!viewer && viewer.userId === profile.id;
     const canSeePrivate = isOwner || isAdmin(viewer);
     const now = new Date();
-    const albumConditions = [eq(albums.userId, profile.id)];
+    const albumConditions = [eq(albums.userId, profile.id), isNull(albums.deletedAt)];
     if (!canSeePrivate) {
       albumConditions.push(or(
         eq(albums.status, 'approved'),

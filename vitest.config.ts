@@ -5,6 +5,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     fileParallelism: false,
+    setupFiles: ['./src/lib/test-setup.ts'],
     env: {
       DATABASE_URL: `file:${path.join(process.cwd(), 'test.db')}`,
     },

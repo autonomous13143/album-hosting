@@ -1,18 +1,41 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import { db, ensureDbInitialized } from '@/db';
-import { users, posts, mediaAssets, moderationLogs } from '@/db/schema';
+import { albums, users, posts, mediaAssets, moderationLogs } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import crypto from 'crypto';
 import {
   canManageContent,
   canModerate,
   isAdmin,
+  createSessionToken,
+  COOKIE_NAME,
   type SessionPayload,
 } from '@/lib/auth';
 import {
   canViewRestrictedAlbum,
   getRestrictedMediaModeratorsMap,
 } from '@/lib/album-restrictions';
+
+const mockCookieJar = new Map<string, string>();
+vi.mock('next/headers', () => ({
+  cookies: async () => ({
+    get: (name: string) => {
+      const value = mockCookieJar.get(name);
+      return value !== undefined ? { name, value } : undefined;
+    },
+    set: (nameOrObj: string | { name: string; value: string }, val?: string) => {
+      if (typeof nameOrObj === 'string') {
+        if (val !== undefined) mockCookieJar.set(nameOrObj, val);
+      } else if (nameOrObj && typeof nameOrObj.name === 'string') {
+        mockCookieJar.set(nameOrObj.name, nameOrObj.value);
+      }
+    },
+    delete: (name: string) => {
+      mockCookieJar.delete(name);
+    },
+  }),
+  headers: async () => new Headers(),
+}));
 
 describe('Moderation & RBAC Lifecycle Workflow', () => {
   let regularUser: SessionPayload;
@@ -90,6 +113,10 @@ describe('Moderation & RBAC Lifecycle Workflow', () => {
         createdAt: new Date(),
       },
     ]);
+  });
+
+  beforeEach(() => {
+    mockCookieJar.clear();
   });
 
   it('allows author to publish a combined album / post', async () => {
@@ -235,5 +262,50 @@ describe('Moderation & RBAC Lifecycle Workflow', () => {
     expect(canViewRestrictedAlbum(otherMod, regularUser.userId, modMap.get(mediaIdA))).toBe(false);
     expect(canViewRestrictedAlbum(otherUser, regularUser.userId, modMap.get(mediaIdA))).toBe(false);
     expect(canViewRestrictedAlbum(null, regularUser.userId, modMap.get(mediaIdA))).toBe(false);
+  });
+
+  it('sweeps expired auto-delete albums into Recycle Bin on GET /api/admin/albums and clears autoDeleteAt on restore', async () => {
+    const { GET: adminAlbumsGet, POST: adminAlbumsPost } = await import('@/app/api/admin/albums/route');
+    const adminToken = await createSessionToken(adminUser);
+    mockCookieJar.set(COOKIE_NAME, adminToken);
+
+    const expiredAlbumId = crypto.randomUUID();
+    await db.insert(albums).values({
+      id: expiredAlbumId,
+      userId: regularUser.userId,
+      title: 'Expired For Admin Sweep',
+      slug: 'expired-for-admin-sweep',
+      type: 'combined',
+      status: 'approved',
+      visibility: 'public',
+      autoDeleteAt: new Date(Date.now() - 5_000),
+      createdAt: new Date(Date.now() - 60_000),
+      updatedAt: new Date(),
+    });
+
+    const getRes = await adminAlbumsGet();
+    expect(getRes.status).toBe(200);
+    const listData = await getRes.json();
+    const inBin = (listData.recycleBin as Array<{ id: string; deletedBy: string | null }>).find(
+      (a) => a.id === expiredAlbumId
+    );
+    expect(inBin).toBeDefined();
+    expect(inBin?.deletedBy).toBe('auto-delete');
+
+    const restoreRes = await adminAlbumsPost(
+      new Request('http://localhost/api/admin/albums', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'restore', albumId: expiredAlbumId }),
+      })
+    );
+    expect(restoreRes.status).toBe(200);
+
+    const restoredRow = (await db.select().from(albums).where(eq(albums.id, expiredAlbumId)))[0];
+    expect(restoredRow.deletedAt).toBeNull();
+    expect(restoredRow.deletedBy).toBeNull();
+    expect(restoredRow.autoDeleteAt).toBeNull();
+
+    await db.delete(albums).where(eq(albums.id, expiredAlbumId));
   });
 });

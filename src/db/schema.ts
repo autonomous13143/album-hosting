@@ -275,6 +275,15 @@ const _userStrikes = sqliteTable('user_strikes', {
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 });
 
+const _pinLockouts = sqliteTable('pin_lockouts', {
+  id: text('id').primaryKey(),
+  albumId: text('album_id').notNull().references(() => _albums.id, { onDelete: 'cascade' }),
+  actorKey: text('actor_key').notNull(),
+  failures: integer('failures').notNull().default(0),
+  lockedUntil: integer('locked_until', { mode: 'timestamp' }),
+  updatedAt: integer('updated_at', { mode: 'timestamp' }).notNull(),
+});
+
 const _dbUrl = process.env.DATABASE_URL || '';
 const _isPg = _dbUrl.startsWith('postgres://') || _dbUrl.startsWith('postgresql://');
 
@@ -299,6 +308,7 @@ export const siteAnnouncements = (_isPg ? pgSchema.siteAnnouncements : _siteAnno
 export const siteSettings = (_isPg ? pgSchema.siteSettings : _siteSettings) as typeof _siteSettings;
 export const blockedMediaFingerprints = (_isPg ? pgSchema.blockedMediaFingerprints : _blockedMediaFingerprints) as typeof _blockedMediaFingerprints;
 export const userStrikes = (_isPg ? pgSchema.userStrikes : _userStrikes) as typeof _userStrikes;
+export const pinLockouts = (_isPg ? pgSchema.pinLockouts : _pinLockouts) as typeof _pinLockouts;
 
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
@@ -320,5 +330,6 @@ export type View = typeof views.$inferSelect;
 export type Like = typeof likes.$inferSelect;
 export type Comment = typeof comments.$inferSelect;
 export type ChatMessage = typeof chatMessages.$inferSelect;
+export type PinLockout = typeof pinLockouts.$inferSelect;
 
 

@@ -17,12 +17,11 @@ import {
   MAX_ANONYMOUS_UPLOADS_PER_DAY,
   MAX_ANONYMOUS_ALBUM_SIZE,
 } from '@/lib/storage';
-import { checkRateLimit, createRateLimitResponse } from '@/lib/ratelimit';
-import { getCached, setCached } from '@/lib/cache';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
+import { getCached, setCached, invalidateCachePrefix } from '@/lib/cache';
 import { getSiteSettings } from '@/lib/site-settings';
 import crypto from 'crypto';
 import { cookies } from 'next/headers';
-import { collectAlbumFiles, removeFiles } from '@/lib/purge';
 
 const UPLOAD_SESSION_COOKIE = 'media_upload_session';
 let lastMaintenanceRunAt = 0;
@@ -30,7 +29,7 @@ const MAINTENANCE_INTERVAL_MS = 30_000;
 
 export async function GET(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'api');
+    const rateCheck = await checkRateLimitAsync(request, 'api');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
@@ -38,7 +37,6 @@ export async function GET(request: Request) {
     await ensureDbInitialized();
     const user = await getCurrentUser();
     const { searchParams } = new URL(request.url);
-    const filterType = searchParams.get('type');
     const section = searchParams.get('section');
     const q = searchParams.get('q');
     const isMine = searchParams.get('mine') === 'true';
@@ -63,17 +61,26 @@ export async function GET(request: Request) {
 
     const now = new Date();
 
-    // Run expired auto-delete & staging promotion at most once every 30s to avoid DB write overhead on every read
+    // Run expired auto-delete (move to Recycle Bin) & staging promotion at most once every 30s to avoid DB write overhead on every read
     if (Date.now() - lastMaintenanceRunAt > MAINTENANCE_INTERVAL_MS) {
       lastMaintenanceRunAt = Date.now();
-      // 1. Auto-clean expired auto-delete albums
+      // 1. Move expired auto-delete albums to Recycle Bin
       try {
-        const expired = await db.select({ id: albums.id }).from(albums)
-          .where(and(isNotNull(albums.autoDeleteAt), lte(albums.autoDeleteAt, now)));
-        for (const album of expired) {
-          const files = await collectAlbumFiles(album.id);
-          await db.delete(albums).where(eq(albums.id, album.id));
-          await removeFiles(files);
+        const expired = await db
+          .select({ id: albums.id })
+          .from(albums)
+          .where(and(isNull(albums.deletedAt), isNotNull(albums.autoDeleteAt), lte(albums.autoDeleteAt, now)));
+        if (expired.length > 0) {
+          const expiredIds = expired.map((a) => a.id);
+          await db
+            .update(albums)
+            .set({ deletedAt: now, deletedBy: 'auto-delete', updatedAt: now })
+            .where(inArray(albums.id, expiredIds));
+          invalidateCachePrefix('albums:');
+          invalidateCachePrefix('reels:');
+          invalidateCachePrefix('uploads-acl:');
+          invalidateCachePrefix('recommended:');
+          invalidateCachePrefix('connected:');
         }
       } catch {
         // safe fallback
@@ -87,18 +94,23 @@ export async function GET(request: Request) {
           .where(
             and(
               eq(albums.status, 'staging'),
+              isNull(albums.deletedAt),
               isNotNull(albums.stagingReleaseAt),
               lte(albums.stagingReleaseAt, now)
             )
           );
         if (readyStaged.length > 0) {
           const readyIds = readyStaged.map((a) => a.id);
-          await db.update(albums).set({ status: 'approved' }).where(inArray(albums.id, readyIds));
+          await db.update(albums).set({ status: 'approved', updatedAt: now }).where(inArray(albums.id, readyIds));
           const readyItems = await db.select({ postId: albumItems.postId }).from(albumItems).where(inArray(albumItems.albumId, readyIds));
           const readyPostIds = readyItems.map((i) => i.postId);
           if (readyPostIds.length > 0) {
-            await db.update(posts).set({ status: 'approved' }).where(inArray(posts.id, readyPostIds));
+            await db.update(posts).set({ status: 'approved', updatedAt: now }).where(inArray(posts.id, readyPostIds));
           }
+          invalidateCachePrefix('albums:');
+          invalidateCachePrefix('reels:');
+          invalidateCachePrefix('uploads-acl:');
+          invalidateCachePrefix('recommended:');
         }
       } catch {
         // safe fallback
@@ -108,7 +120,6 @@ export async function GET(request: Request) {
     const conditions = [];
 
     if (isSaved && user) {
-      const { savedAlbums } = await import('@/db/schema');
       const savedRows = await db
         .select({ albumId: savedAlbums.albumId })
         .from(savedAlbums)
@@ -150,10 +161,6 @@ export async function GET(request: Request) {
     // Exclude expired auto-delete and soft-deleted (Recycle Bin) albums
     conditions.push(isNull(albums.deletedAt));
     conditions.push(or(isNull(albums.autoDeleteAt), gt(albums.autoDeleteAt, now)));
-
-    if (filterType) {
-      conditions.push(eq(albums.type, filterType as 'pics_only' | 'vids_only' | 'combined'));
-    }
 
     if (q && q.trim()) {
       const cleanQ = q.trim().replace(/^@/, '');
@@ -211,7 +218,7 @@ export async function GET(request: Request) {
       .from(albums)
       .innerJoin(users, eq(albums.userId, users.id))
       .where(conditions.length > 0 ? and(...conditions) : undefined);
-    const totalCount = totalRes[0]?.count || 0;
+    const totalCount = Number(totalRes[0]?.count || 0);
     const page1Size = firstPageLimit ?? limit;
     const laterPageSize = page === 1 && nextPageLimit !== null ? nextPageLimit : limit;
     const totalPages =
@@ -409,7 +416,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const rateCheck = checkRateLimit(request, 'upload');
+    const rateCheck = await checkRateLimitAsync(request, 'upload');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }
@@ -431,10 +438,10 @@ export async function POST(request: Request) {
     const {
       title,
       description,
-      type = 'combined',
       visibility = 'public',
       pin,
       autoDelete,
+      autoDeleteMinutes,
       assetIds,
       tags = [],
       connectedAlbumIds,
@@ -448,9 +455,6 @@ export async function POST(request: Request) {
 
     if (typeof title !== 'string' || !title.trim() || title.length > 160) {
       return NextResponse.json({ error: 'Album title must contain 1 to 160 characters.' }, { status: 400 });
-    }
-    if (!['pics_only', 'vids_only', 'combined'].includes(type)) {
-      return NextResponse.json({ error: 'Album type is invalid.' }, { status: 400 });
     }
     if (visibility !== 'public' && visibility !== 'private') {
       return NextResponse.json({ error: 'Album visibility is invalid.' }, { status: 400 });
@@ -479,7 +483,7 @@ export async function POST(request: Request) {
         const validRows = await db
           .select({ id: albums.id })
           .from(albums)
-          .where(inArray(albums.id, candidateIds));
+          .where(and(inArray(albums.id, candidateIds), isNull(albums.deletedAt)));
         cleanConnectedAlbumIds = validRows.map((r) => r.id);
       }
     }
@@ -506,7 +510,7 @@ export async function POST(request: Request) {
         .select({ count: count() })
         .from(albums)
         .where(and(eq(albums.isAnonymous, 1), eq(albums.ipAddress, getClientIp(request)), gte(albums.createdAt, past24h)));
-      const anonymousDailyTotal = anonCount[0]?.count || 0;
+      const anonymousDailyTotal = Number(anonCount[0]?.count || 0);
 
       if (anonymousDailyTotal >= MAX_ANONYMOUS_UPLOADS_PER_DAY) {
         return NextResponse.json(
@@ -549,22 +553,18 @@ export async function POST(request: Request) {
     if (!assetsBelongToUploader) {
       return NextResponse.json({ error: 'One or more files are missing, already used, or belong to another upload session.' }, { status: 403 });
     }
-    if ((type === 'pics_only' && uploadedAssets.some((asset) => asset.mediaType !== 'image')) ||
-        (type === 'vids_only' && uploadedAssets.some((asset) => asset.mediaType !== 'video'))) {
-      return NextResponse.json({ error: 'The selected album type does not match the uploaded files.' }, { status: 400 });
-    }
     if (!user && uploadedAssets.reduce((sum, asset) => sum + asset.fileSize, 0) > MAX_ANONYMOUS_ALBUM_SIZE) {
       return NextResponse.json({ error: 'Anonymous album size exceeds the 500 MB limit.' }, { status: 413 });
     }
 
-    // 3. Handle PIN for private albums (minimum 6 digits required)
+    // 3. Handle PIN for private albums (4 to 12 digits required)
     let pinHash: string | null = null;
     let finalVisibility = visibility;
     if (visibility === 'private' || (pin && String(pin).trim().length > 0)) {
       const pinStr = String(pin || '').trim();
       if (!isValidPrivatePin(pinStr)) {
         return NextResponse.json(
-          { error: 'Private album PIN must be at least 6 numeric digits.' },
+          { error: 'Private album PIN must be 4 to 12 numeric digits.' },
           { status: 400 }
         );
       }
@@ -572,10 +572,18 @@ export async function POST(request: Request) {
       finalVisibility = 'unlisted';
     }
 
-    // 4. Handle 24-hour Auto-Delete
+    // 4. Handle custom Auto-Delete timer (5 min to 24 hours max)
     let autoDeleteAt: Date | null = null;
     if (autoDelete === true) {
-      autoDeleteAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+      const hasMinutes =
+        autoDeleteMinutes !== undefined &&
+        autoDeleteMinutes !== null &&
+        String(autoDeleteMinutes).trim() !== '' &&
+        Number.isFinite(Number(autoDeleteMinutes));
+      const clampedMins = hasMinutes
+        ? Math.min(1440, Math.max(5, Math.round(Number(autoDeleteMinutes))))
+        : 1440;
+      autoDeleteAt = new Date(now.getTime() + clampedMins * 60 * 1000);
     }
 
     const cleanSlug =
@@ -602,7 +610,7 @@ export async function POST(request: Request) {
           title: title.trim(),
           slug: cleanSlug,
           description: description ? description.trim() : null,
-          type: type as 'pics_only' | 'vids_only' | 'combined',
+          type: 'combined',
           status: albumStatus,
           stagingReleaseAt,
           visibility: finalVisibility as 'public' | 'unlisted',
@@ -647,6 +655,10 @@ export async function POST(request: Request) {
       }
       throw error;
     }
+
+    invalidateCachePrefix('albums:');
+    invalidateCachePrefix('reels:');
+    invalidateCachePrefix('recommended:');
 
     return NextResponse.json({
       success: true,
