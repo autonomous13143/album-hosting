@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
@@ -40,11 +40,13 @@ import { MentionText } from '@/components/MentionText';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import LinkifiedText from '@/components/LinkifiedText';
 import LightboxPreview from '@/components/LightboxPreview';
+import NotFoundWithFreshAlbums from '@/components/NotFoundWithFreshAlbums';
 import AdSlot from '@/components/AdSlot';
 import { useAppDialog } from '@/components/AppDialogProvider';
 import { recordInterestTags, getTopInterestTags } from '@/lib/interests';
 import { fetchJsonCached } from '@/lib/client-cache';
 import { buildAlbumPath } from '@/lib/seo';
+import type { AlbumUnavailableReason } from '@/lib/album-server';
 
 interface MediaAsset {
   id: string;
@@ -142,9 +144,13 @@ const RESTRICT_REASONS = [
 export default function AlbumDetailClient({
   routeParam,
   initialAlbum = null,
+  initialMediaId = null,
+  freshAlbums = [],
 }: {
   routeParam: string;
   initialAlbum?: AlbumDetail | null;
+  initialMediaId?: string | null;
+  freshAlbums?: AlbumCardData[];
 }) {
   const router = useRouter();
   const { alertDialog, confirmDialog } = useAppDialog();
@@ -184,12 +190,19 @@ export default function AlbumDetailClient({
   }, [id]);
   const [loading, setLoading] = useState(!initialAlbum);
   const [error, setError] = useState<string | null>(null);
+  const [errorReason, setErrorReason] = useState<AlbumUnavailableReason>('not_found');
 
   // Layout View mode: 'grid' (matching screenshot) or 'feed'
   const [viewMode, setViewMode] = useState<'grid' | 'feed'>('grid');
 
-  // Lightbox viewer state
-  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  // Lightbox viewer state (pre-opened when ?media=<id> matches SSR album)
+  const hasAppliedDeepLinkRef = useRef(Boolean(initialAlbum && initialMediaId));
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(() => {
+    if (!initialAlbum || !initialMediaId) return null;
+    const flat = initialAlbum.items.flatMap((item) => item.media);
+    const matchIdx = flat.findIndex((m) => m.id === initialMediaId);
+    return matchIdx >= 0 ? matchIdx : null;
+  });
   const [slideshowActive, setSlideshowActive] = useState(false);
 
   // Gallery Codes modal state
@@ -289,10 +302,23 @@ export default function AlbumDetailClient({
       }
 
       if (!res.ok) {
+        if (data.reason === 'copyright_removed' || data.reason === 'deleted' || data.reason === 'not_found') {
+          setErrorReason(data.reason);
+        }
         throw new Error(data.error || 'Failed to load album.');
       }
 
       setAlbum(data.album);
+      if (initialMediaId && !hasAppliedDeepLinkRef.current) {
+        hasAppliedDeepLinkRef.current = true;
+        const fetchedMedia: MediaAsset[] = (data.album?.items || []).flatMap(
+          (item: { media?: MediaAsset[] }) => item.media || []
+        );
+        const matchIdx = fetchedMedia.findIndex((m) => m.id === initialMediaId);
+        if (matchIdx >= 0) {
+          setLightboxIndex(matchIdx);
+        }
+      }
       recordInterestTags(data.album.tags, 1);
       setIsProtected(false);
       setPinError(null);
@@ -309,7 +335,7 @@ export default function AlbumDetailClient({
       setLoading(false);
       setUnlocking(false);
     }
-  }, [id, fetchComments]);
+  }, [id, fetchComments, initialMediaId]);
 
   const fetchRelated = useCallback(async () => {
     try {
@@ -381,9 +407,25 @@ export default function AlbumDetailClient({
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
     }
+    hasAppliedDeepLinkRef.current = true;
     setSlideshowActive(false);
     setLightboxIndex(null);
   };
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !album) return;
+    const url = new URL(window.location.href);
+    const activeItem = lightboxIndex !== null ? allMedia[lightboxIndex] : null;
+    if (activeItem?.id) {
+      if (url.searchParams.get('media') !== activeItem.id) {
+        url.searchParams.set('media', activeItem.id);
+        window.history.replaceState(null, '', url.toString());
+      }
+    } else if (url.searchParams.has('media')) {
+      url.searchParams.delete('media');
+      window.history.replaceState(null, '', url.toString());
+    }
+  }, [lightboxIndex, allMedia, album]);
 
   useEffect(() => {
     if (!slideshowActive || lightboxIndex === null || allMedia.length <= 1) return;
@@ -841,26 +883,11 @@ export default function AlbumDetailClient({
   // Error / Not Found Screen
   if (error || !album) {
     return (
-      <div className="min-h-screen bg-[#08090d] text-white flex flex-col justify-between">
-        <main className="max-w-md mx-auto px-4 py-20 w-full text-center space-y-5">
-          <div className="w-14 h-14 rounded-2xl bg-pink-500/10 border border-pink-500/30 text-pink-400 flex items-center justify-center mx-auto">
-            <AlertTriangle className="w-7 h-7" />
-          </div>
-          <h1 className="text-xl font-black text-white">Album Not Found</h1>
-          <p className="text-xs text-white/80">
-            {error || 'This album does not exist, was auto-deleted after 24 hours, or is currently under moderation review.'}
-          </p>
-          <div>
-            <Link
-              href="/albums"
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs transition-colors"
-            >
-              <Layers className="w-4 h-4" />
-              <span>Browse Live Leaks</span>
-            </Link>
-          </div>
-        </main>
-      </div>
+      <NotFoundWithFreshAlbums
+        reason={errorReason}
+        customMessage={error}
+        freshAlbums={freshAlbums}
+      />
     );
   }
 

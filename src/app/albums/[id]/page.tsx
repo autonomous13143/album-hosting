@@ -3,7 +3,12 @@ import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { permanentRedirect } from 'next/navigation';
 import AlbumDetailClient from '@/components/AlbumDetailClient';
-import { getPublicAlbumForSeo } from '@/lib/album-server';
+import NotFoundWithFreshAlbums from '@/components/NotFoundWithFreshAlbums';
+import {
+  detectUnavailableAlbumReason,
+  getPublicAlbumForSeo,
+  getPublicAlbumsForDiscovery,
+} from '@/lib/album-server';
 import { buildAlbumJsonLd, buildAlbumPath, escapeJsonLd, getRequestOrigin, toAbsoluteUrl } from '@/lib/seo';
 
 const getCachedPublicAlbumForSeo = cache((id: string) => getPublicAlbumForSeo(id));
@@ -101,10 +106,13 @@ export async function generateMetadata({ params }: AlbumPageProps): Promise<Meta
 export default async function AlbumDetailPage({ params, searchParams }: AlbumPageProps) {
   const { id } = await params;
   const query = await searchParams;
+  const mediaQuery = typeof query.media === 'string' && query.media.trim() ? query.media.trim() : null;
   const resolution = await getCachedPublicAlbumForSeo(id);
 
   if (resolution.kind === 'redirect' && !query.action) {
-    permanentRedirect(`/albums/${resolution.canonicalSegment}`);
+    permanentRedirect(
+      `/albums/${resolution.canonicalSegment}${mediaQuery ? `?media=${encodeURIComponent(mediaQuery)}` : ''}`
+    );
   }
 
   if (resolution.kind === 'found') {
@@ -133,10 +141,28 @@ export default async function AlbumDetailPage({ params, searchParams }: AlbumPag
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: escapeJsonLd(jsonLd) }}
         />
-        <AlbumDetailClient routeParam={id} initialAlbum={resolution.album} />
+        <AlbumDetailClient
+          routeParam={id}
+          initialAlbum={resolution.album}
+          initialMediaId={mediaQuery}
+        />
       </>
     );
   }
 
-  return <AlbumDetailClient routeParam={id} initialAlbum={null} />;
+  const freshAlbums = await getPublicAlbumsForDiscovery(12, 'new').catch(() => []);
+
+  if (resolution.kind === 'not_found') {
+    const reason = await detectUnavailableAlbumReason(id, null);
+    return <NotFoundWithFreshAlbums reason={reason} freshAlbums={freshAlbums} />;
+  }
+
+  return (
+    <AlbumDetailClient
+      routeParam={id}
+      initialAlbum={null}
+      initialMediaId={mediaQuery}
+      freshAlbums={freshAlbums}
+    />
+  );
 }

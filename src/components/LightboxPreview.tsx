@@ -1,12 +1,14 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   Download,
   ExternalLink,
+  Link2,
   Lock,
   Unlock,
   Maximize2,
@@ -48,6 +50,7 @@ const AUTO_HIDE_MS = 4500;
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 4;
 const ZOOM_STEP = 0.25;
+const emptySubscribe = () => () => {};
 
 function clampZoom(value: number) {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
@@ -74,6 +77,7 @@ export default function LightboxPreview({
   onRestrictMedia,
 }: LightboxPreviewProps) {
   const current = mediaList[index];
+  const isClient = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const mediaViewportRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -91,6 +95,7 @@ export default function LightboxPreview({
   const didDragRef = useRef(false);
   const lastTapRef = useRef<number>(0);
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+  const [copiedMediaLink, setCopiedMediaLink] = useState(false);
 
   // Custom video player state
   const [isPlaying, setIsPlaying] = useState(true);
@@ -327,7 +332,7 @@ export default function LightboxPreview({
     }
   };
 
-  if (!current || typeof document === 'undefined') return null;
+  if (!current || !isClient) return null;
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const downloadHref = `/api/albums/${albumId}/download?mediaId=${current.id}${pinParam ? `&pin=${encodeURIComponent(pinParam)}` : ''}`;
@@ -857,9 +862,9 @@ export default function LightboxPreview({
         </button>
       )}
 
-      {/* Bottom-Center Filename + External Link Pill */}
+      {/* Bottom-Center Filename + External Link + Copy Direct Link Pill */}
       <div
-        className={`absolute bottom-[4.25rem] sm:bottom-5 left-1/2 -translate-x-1/2 z-30 transition-all duration-200 ${
+        className={`absolute bottom-[4.25rem] sm:bottom-5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 max-w-[92vw] transition-all duration-200 ${
           controlsVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2 pointer-events-none'
         }`}
         onClick={(e) => e.stopPropagation()}
@@ -868,12 +873,38 @@ export default function LightboxPreview({
           href={current.filePath}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 max-w-[88vw] sm:max-w-md px-3.5 py-1.5 rounded-full bg-zinc-900/80 hover:bg-zinc-800/90 backdrop-blur-xl border border-white/15 text-xs text-zinc-200 font-mono shadow-xl transition-colors"
+          className="inline-flex items-center gap-1.5 min-w-0 max-w-[66vw] sm:max-w-md px-3.5 py-1.5 rounded-full bg-zinc-900/80 hover:bg-zinc-800/90 backdrop-blur-xl border border-white/15 text-xs text-zinc-200 font-mono shadow-xl transition-colors"
           title="Open original media in new tab"
         >
           <ExternalLink className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
           <span className="truncate">{current.formattedName || current.originalName}</span>
         </a>
+        <button
+          type="button"
+          onClick={() => {
+            if (typeof window === 'undefined') return;
+            const shareUrl = current.id
+              ? `${window.location.origin}${window.location.pathname}?media=${encodeURIComponent(current.id)}`
+              : window.location.href;
+            navigator.clipboard?.writeText(shareUrl).catch(() => {});
+            setCopiedMediaLink(true);
+            setTimeout(() => setCopiedMediaLink(false), 1800);
+          }}
+          className="inline-flex items-center gap-1 shrink-0 px-3 py-1.5 rounded-full bg-zinc-900/80 hover:bg-pink-500/20 backdrop-blur-xl border border-white/15 hover:border-pink-400/50 text-xs font-semibold text-zinc-200 hover:text-white shadow-xl transition-colors cursor-pointer"
+          title="Copy direct link to this item"
+        >
+          {copiedMediaLink ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Copied</span>
+            </>
+          ) : (
+            <>
+              <Link2 className="w-3.5 h-3.5 text-pink-400" />
+              <span>Copy Link</span>
+            </>
+          )}
+        </button>
       </div>
     </div>,
     document.body

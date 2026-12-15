@@ -29,7 +29,11 @@ import { canViewRestrictedAlbum, getAlbumRestriction, getRestrictedMediaModerato
 import { recordAlbumViewBuffered, getPendingViewCount } from '@/lib/view-buffer';
 import { getCached, setCached, invalidateCachePrefix } from '@/lib/cache';
 import { parseAlbumIdentifier } from '@/lib/seo';
-import { computePinAttemptsRemaining, createPinLockedJsonResponse } from '@/lib/album-server';
+import {
+  computePinAttemptsRemaining,
+  createPinLockedJsonResponse,
+  detectUnavailableAlbumReason,
+} from '@/lib/album-server';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -211,13 +215,25 @@ export async function GET(request: Request, { params }: RouteParams) {
     }
 
     if (albumResults.length === 0) {
-      return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
+      const reason = await detectUnavailableAlbumReason(parsedIdentifier.raw, null);
+      const message =
+        reason === 'copyright_removed'
+          ? 'This album was removed due to a copyright / DMCA takedown request.'
+          : reason === 'deleted'
+            ? 'This album has been deleted or is no longer available.'
+            : 'Album not found.';
+      return NextResponse.json({ error: message, reason }, { status: 404 });
     }
 
     const album = albumResults[0];
     const id = album.id;
     if (album.deletedAt && !isAdmin(user)) {
-      return NextResponse.json({ error: 'Album not found.' }, { status: 404 });
+      const reason = await detectUnavailableAlbumReason(parsedIdentifier.raw, album);
+      const message =
+        reason === 'copyright_removed'
+          ? 'This album was removed due to a copyright / DMCA takedown request.'
+          : 'This album has been deleted or is no longer available.';
+      return NextResponse.json({ error: message, reason }, { status: 404 });
     }
     const now = new Date();
     const isOwner = !!user && user.userId === album.userId;

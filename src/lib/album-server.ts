@@ -1,5 +1,5 @@
 import { db, ensureDbInitialized } from '@/db';
-import { albums, albumItems, posts, mediaAssets, users } from '@/db/schema';
+import { albums, albumItems, posts, mediaAssets, users, dmcaTickets, moderationLogs } from '@/db/schema';
 import { and, desc, eq, gt, gte, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
 import { buildAlbumSegment, parseAlbumIdentifier } from './seo';
 import type { AlbumCardData } from '@/components/AlbumCard';
@@ -477,6 +477,80 @@ export async function getPublicAlbumsForSitemap(limit = 5000) {
     ...r,
     media: byAlbum.get(r.id) || [],
   }));
+}
+
+export type AlbumUnavailableReason = 'copyright_removed' | 'deleted' | 'not_found';
+
+export async function detectUnavailableAlbumReason(
+  rawIdentifier: string,
+  existingRow?: { id: string; deletedAt: Date | null; status: string } | null
+): Promise<AlbumUnavailableReason> {
+  try {
+    await ensureDbInitialized();
+    const parsed = parseAlbumIdentifier(rawIdentifier);
+    const idCandidates = Array.from(
+      new Set([existingRow?.id, parsed.raw].filter((v): v is string => Boolean(v)))
+    );
+
+    const dmcaConds = [];
+    if (idCandidates.length > 0) {
+      dmcaConds.push(inArray(dmcaTickets.targetAlbumId, idCandidates));
+    }
+    if (parsed.idPrefix) {
+      dmcaConds.push(like(dmcaTickets.targetAlbumId, `${parsed.idPrefix}%`));
+    }
+    if (parsed.raw) {
+      dmcaConds.push(like(dmcaTickets.infringingUrls, `%${parsed.raw}%`));
+    }
+
+    if (dmcaConds.length > 0) {
+      const dmcaHit = await db
+        .select({ id: dmcaTickets.id })
+        .from(dmcaTickets)
+        .where(
+          and(
+            inArray(dmcaTickets.status, ['completed', 'takedown_complete', 'frozen']),
+            or(...dmcaConds)
+          )
+        )
+        .limit(1);
+      if (dmcaHit.length > 0) return 'copyright_removed';
+    }
+
+    const logConds = [];
+    if (idCandidates.length > 0) {
+      logConds.push(inArray(moderationLogs.entityId, idCandidates));
+    }
+    if (parsed.idPrefix) {
+      logConds.push(like(moderationLogs.entityId, `${parsed.idPrefix}%`));
+    }
+    if (logConds.length > 0) {
+      const logHits = await db
+        .select({ action: moderationLogs.action, reason: moderationLogs.reason })
+        .from(moderationLogs)
+        .where(
+          and(
+            eq(moderationLogs.entityType, 'album'),
+            inArray(moderationLogs.action, ['delete', 'restrict']),
+            or(...logConds)
+          )
+        )
+        .limit(20);
+      if (logHits.some((row) => /dmca|copyright/i.test(row.reason || ''))) {
+        return 'copyright_removed';
+      }
+      if (logHits.some((row) => row.action === 'delete')) {
+        return 'deleted';
+      }
+    }
+
+    if (existingRow?.deletedAt) {
+      return 'deleted';
+    }
+  } catch {
+    // Safe fallback to generic 404
+  }
+  return 'not_found';
 }
 
 export interface PinLockoutStatusShape {
