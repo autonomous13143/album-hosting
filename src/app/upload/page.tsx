@@ -230,6 +230,10 @@ export default function UploadPage() {
       .then((res) => res.json())
       .then((data) => {
         setCurrentUser(data.user);
+        if (!data.user || data.user.role === 'anonymous') {
+          setVisibility('public');
+          setPin('');
+        }
       })
       .catch(() => {});
     fetch('/api/settings')
@@ -278,6 +282,7 @@ export default function UploadPage() {
   const isGuest = !currentUser || currentUser.role === 'anonymous';
   const isStaff = currentUser?.role === 'admin' || currentUser?.role === 'moderator';
   const uploadsLockedForUser = blockPublicUploads && !isStaff;
+  const effectiveVisibility: 'public' | 'private' = isGuest ? 'public' : visibility;
 
   // Slug calculation for live renamed file preview
   const albumSlug =
@@ -1163,7 +1168,11 @@ export default function UploadPage() {
       return;
     }
 
-    if (visibility === 'private') {
+    if (effectiveVisibility === 'private') {
+      if (isGuest) {
+        setGeneralError('Private PIN-protected albums require a registered account. Please sign in first.');
+        return;
+      }
       if (!/^\d{4,12}$/.test(pin.trim())) {
         setGeneralError('Private album PIN must be 4–12 numeric digits.');
         return;
@@ -1222,8 +1231,8 @@ export default function UploadPage() {
       const albumPayload = {
         title: title.trim(),
         description: description.trim() || undefined,
-        visibility,
-        pin: visibility === 'private' ? pin.trim() : undefined,
+        visibility: effectiveVisibility,
+        pin: effectiveVisibility === 'private' ? pin.trim() : undefined,
         autoDelete,
         autoDeleteMinutes: autoDelete
           ? Math.min(1440, Math.max(5, autoDeleteHours * 60 + autoDeleteMins))
@@ -1256,8 +1265,12 @@ export default function UploadPage() {
       if (isGuest && albumData.claimToken) {
         setAnonymousClaimToken(albumData.claimToken);
         setUploading(false);
+      } else if (effectiveVisibility === 'private') {
+        router.push('/profile?uploaded=true&visibility=private');
+      } else if (albumData.status === 'staging') {
+        router.push('/profile?uploaded=true&status=staging');
       } else {
-        router.push('/profile?uploaded=true');
+        router.push('/profile?uploaded=true&status=approved');
       }
     } catch (err: unknown) {
       console.error('Upload halted:', err);
@@ -1812,15 +1825,23 @@ export default function UploadPage() {
                     <button
                       type="button"
                       role="switch"
-                      aria-checked={visibility === 'private'}
-                      onClick={() => setVisibility(visibility === 'private' ? 'public' : 'private')}
-                      className={`w-8 h-4.5 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
-                        visibility === 'private' ? 'bg-[#ec4899]' : 'bg-zinc-700'
+                      aria-checked={effectiveVisibility === 'private'}
+                      disabled={isGuest}
+                      onClick={() => {
+                        if (isGuest) return;
+                        setVisibility(effectiveVisibility === 'private' ? 'public' : 'private');
+                      }}
+                      className={`w-8 h-4.5 rounded-full transition-colors p-0.5 shrink-0 ${
+                        isGuest
+                          ? 'bg-zinc-800 opacity-50 cursor-not-allowed'
+                          : effectiveVisibility === 'private'
+                            ? 'bg-[#ec4899] cursor-pointer'
+                            : 'bg-zinc-700 cursor-pointer'
                       }`}
                     >
                       <span
                         className={`block w-3.5 h-3.5 rounded-full bg-white transition-transform ${
-                          visibility === 'private' ? 'translate-x-3.5' : 'translate-x-0'
+                          effectiveVisibility === 'private' ? 'translate-x-3.5' : 'translate-x-0'
                         }`}
                       />
                     </button>
@@ -1852,7 +1873,17 @@ export default function UploadPage() {
                 </div>
               </div>
 
-              {visibility === 'private' && (
+              {isGuest && (
+                <p className="text-[11px] text-zinc-400">
+                  Private PIN albums require an account.{' '}
+                  <Link href="/profile" className="text-pink-400 hover:underline font-semibold">
+                    Sign in
+                  </Link>{' '}
+                  to enable.
+                </p>
+              )}
+
+              {!isGuest && effectiveVisibility === 'private' && (
                 <div className="space-y-1">
                   <input
                     type="password"

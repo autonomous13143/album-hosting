@@ -98,6 +98,8 @@ function ProfileContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const justUploaded = searchParams.get('uploaded') === 'true';
+  const uploadedVisibility = searchParams.get('visibility');
+  const uploadedStatus = searchParams.get('status');
   const { confirmDialog, alertDialog } = useAppDialog();
 
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
@@ -959,10 +961,28 @@ function ProfileContent() {
           <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-950/40 border border-emerald-500/40 text-emerald-200 text-xs flex items-center gap-2.5 shadow-lg">
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             <div>
-              <strong className="text-white block font-semibold">Album Published to Your Profile!</strong>
-              <span className="text-[11px] text-zinc-300">
-                Your album is now active in your profile and will appear publicly within 2 minutes.
-              </span>
+              {uploadedVisibility === 'private' ? (
+                <>
+                  <strong className="text-white block font-semibold">Private Album Published!</strong>
+                  <span className="text-[11px] text-zinc-300">
+                    Only you (the owner) can see this album on your profile, and others can only view it with the direct link and PIN.
+                  </span>
+                </>
+              ) : uploadedStatus === 'approved' ? (
+                <>
+                  <strong className="text-white block font-semibold">Album Published!</strong>
+                  <span className="text-[11px] text-zinc-300">
+                    Your album is now live on your profile and public feeds.
+                  </span>
+                </>
+              ) : (
+                <>
+                  <strong className="text-white block font-semibold">Album Published to Your Profile!</strong>
+                  <span className="text-[11px] text-zinc-300">
+                    Your album is now active in your profile and will appear publicly within 2 minutes.
+                  </span>
+                </>
+              )}
             </div>
           </div>
         )}
