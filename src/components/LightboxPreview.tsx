@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
@@ -50,6 +50,7 @@ const AUTO_HIDE_MS = 4500;
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 4;
 const ZOOM_STEP = 0.25;
+const emptySubscribe = () => () => {};
 
 function clampZoom(value: number) {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
@@ -76,6 +77,7 @@ export default function LightboxPreview({
   onRestrictMedia,
 }: LightboxPreviewProps) {
   const current = mediaList[index];
+  const isClient = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const mediaViewportRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -330,7 +332,7 @@ export default function LightboxPreview({
     }
   };
 
-  if (!current || typeof document === 'undefined') return null;
+  if (!current || !isClient) return null;
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const downloadHref = `/api/albums/${albumId}/download?mediaId=${current.id}${pinParam ? `&pin=${encodeURIComponent(pinParam)}` : ''}`;
