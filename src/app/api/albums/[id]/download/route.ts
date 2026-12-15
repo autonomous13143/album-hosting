@@ -136,8 +136,8 @@ export async function GET(request: Request, { params }: RouteParams) {
       }
     }
 
-    // PIN check
-    if (album.pinHash && !isOwner) {
+    // PIN check (owner, mod, user, guest all require PIN unless admin bypasses)
+    if (album.pinHash) {
       const adminCanBypass = canBypassPrivatePin(user);
       if (!adminCanBypass) {
         const actorKey = getPinActorKey(request, user);

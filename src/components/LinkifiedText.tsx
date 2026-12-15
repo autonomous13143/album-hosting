@@ -5,11 +5,12 @@ import React from 'react';
 interface LinkifiedTextProps {
   text?: string | null;
   className?: string;
+  linkClassName?: string;
 }
 
 const URL_REGEX = /(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+|(?<![\w/])\/(?:albums|posts|users)\/[^\s<>"']+)/gi;
 
-export default function LinkifiedText({ text, className }: LinkifiedTextProps) {
+export default function LinkifiedText({ text, className, linkClassName }: LinkifiedTextProps) {
   if (!text) return null;
 
   const parts: React.ReactNode[] = [];
@@ -38,7 +39,7 @@ export default function LinkifiedText({ text, className }: LinkifiedTextProps) {
           target="_blank"
           rel="noopener noreferrer"
           onClick={(e) => e.stopPropagation()}
-          className="text-pink-400 hover:text-pink-300 underline underline-offset-2 break-all"
+          className={linkClassName || 'text-pink-400 hover:text-pink-300 underline underline-offset-2 break-all'}
         >
           {raw}
         </a>

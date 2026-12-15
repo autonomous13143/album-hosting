@@ -103,14 +103,36 @@ export async function GET(
       .select()
       .from(mediaAssets)
       .where(or(eq(mediaAssets.filePath, publicPath), eq(mediaAssets.posterPath, publicPath)));
-    if (matchingAssets.length === 0) return new Response('Not found', { status: 404 });
 
-    const user = await getCurrentUser();
+    const avatarOwnerDirect = (
+      await db.select({ id: users.id }).from(users).where(eq(users.avatarUrl, publicPath)).limit(1)
+    )[0];
+    const activeAnnouncementDirect = (
+      await db.select({ imageUrls: siteAnnouncements.imageUrls }).from(siteAnnouncements).where(eq(siteAnnouncements.isActive, 1)).limit(1)
+    )[0];
+    const inAnnouncementDirect = Boolean(
+      activeAnnouncementDirect?.imageUrls && activeAnnouncementDirect.imageUrls.includes(publicPath)
+    );
+
+    let granted = false;
+    let sawPinForbidden = false;
+
+    if (matchingAssets.length === 0) {
+      if (!avatarOwnerDirect && !inAnnouncementDirect) {
+        return new Response('Not found', { status: 404 });
+      }
+      granted = true;
+      isPublicCacheable = true;
+    }
+
+    const user = granted ? null : await getCurrentUser();
     const isStaff = canModerate(user);
 
-    const postIds = Array.from(
-      new Set(matchingAssets.map((a) => a.postId).filter((v): v is string => Boolean(v)))
-    );
+    const postIds = matchingAssets.length > 0
+      ? Array.from(
+          new Set(matchingAssets.map((a) => a.postId).filter((v): v is string => Boolean(v)))
+        )
+      : [];
     const postRows = postIds.length > 0
       ? await db.select().from(posts).where(inArray(posts.id, postIds))
       : [];
@@ -125,33 +147,23 @@ export async function GET(
       : [];
     const postToAlbumMap = new Map(itemRows.map((it) => [it.postId, it.albumId]));
 
-    const albumIds = Array.from(
-      new Set(
-        matchingAssets
-          .map((a) => a.albumId ?? (a.postId ? postToAlbumMap.get(a.postId) ?? null : null))
-          .filter((v): v is string => Boolean(v))
-      )
-    );
+    const albumIds = matchingAssets.length > 0
+      ? Array.from(
+          new Set(
+            matchingAssets
+              .map((a) => a.albumId ?? (a.postId ? postToAlbumMap.get(a.postId) ?? null : null))
+              .filter((v): v is string => Boolean(v))
+          )
+        )
+      : [];
     const albumRows = albumIds.length > 0
       ? await db.select().from(albums).where(inArray(albums.id, albumIds))
       : [];
     const albumMap = new Map(albumRows.map((al) => [al.id, al]));
 
-    let granted = false;
-    let sawPinForbidden = false;
-
     for (const asset of matchingAssets) {
       if (!asset.albumId && !asset.postId && !isStaff) {
-        const avatarOwner = (
-          await db.select({ id: users.id }).from(users).where(eq(users.avatarUrl, publicPath)).limit(1)
-        )[0];
-        const activeAnnouncement = (
-          await db.select({ imageUrls: siteAnnouncements.imageUrls }).from(siteAnnouncements).where(eq(siteAnnouncements.isActive, 1)).limit(1)
-        )[0];
-        const inAnnouncement = Boolean(
-          activeAnnouncement?.imageUrls && activeAnnouncement.imageUrls.includes(publicPath)
-        );
-        if (!avatarOwner && !inAnnouncement) {
+        if (!avatarOwnerDirect && !inAnnouncementDirect) {
           const uploadCookie = (await cookies()).get('media_upload_session')?.value;
           const sessionHash = uploadCookie ? crypto.createHash('sha256').update(uploadCookie).digest('hex') : null;
           const isUploadOwner = user
@@ -202,7 +214,7 @@ export async function GET(
       if (postStatus === 'rejected' && !isStaff && !isOwner) {
         continue;
       }
-      if (album?.pinHash && !canBypassPrivatePin(user) && !isOwner && !(await hasAlbumAccessCookie(album.id))) {
+      if (album?.pinHash && !canBypassPrivatePin(user) && !(await hasAlbumAccessCookie(album.id))) {
         sawPinForbidden = true;
         continue;
       }

@@ -41,6 +41,7 @@ import { MentionTextarea } from '@/components/MentionTextarea';
 import LinkifiedText from '@/components/LinkifiedText';
 import LightboxPreview from '@/components/LightboxPreview';
 import AdSlot from '@/components/AdSlot';
+import { useAppDialog } from '@/components/AppDialogProvider';
 import { recordInterestTags, getTopInterestTags } from '@/lib/interests';
 import { fetchJsonCached } from '@/lib/client-cache';
 import { buildAlbumPath } from '@/lib/seo';
@@ -146,6 +147,7 @@ export default function AlbumDetailClient({
   initialAlbum?: AlbumDetail | null;
 }) {
   const router = useRouter();
+  const { alertDialog, confirmDialog } = useAppDialog();
 
   const [album, setAlbum] = useState<AlbumDetail | null>(initialAlbum);
   const id = album?.id || routeParam;
@@ -417,10 +419,10 @@ export default function AlbumDetailClient({
       if (res.ok) {
         setSaved(data.saved);
       } else {
-        alert(data.error || 'Please sign in to bookmark leaks.');
+        await alertDialog({ title: 'Bookmark', message: data.error || 'Please sign in to bookmark leaks.', tone: 'info' });
       }
     } catch {
-      alert('Failed to update bookmark.');
+      await alertDialog({ title: 'Bookmark Failed', message: 'Failed to update bookmark.', tone: 'error' });
     } finally {
       setSaving(false);
     }
@@ -513,7 +515,7 @@ export default function AlbumDetailClient({
         });
         const data = await res.json();
         if (!res.ok) {
-          alert(data.error || 'Failed to update media moderation state.');
+          await alertDialog({ title: 'Moderation Error', message: data.error || 'Failed to update media moderation state.', tone: 'error' });
           return;
         }
         setShowRestrictModal(false);
@@ -547,7 +549,7 @@ export default function AlbumDetailClient({
 
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'Failed to update moderation state.');
+        await alertDialog({ title: 'Moderation Error', message: data.error || 'Failed to update moderation state.', tone: 'error' });
         return;
       }
 
@@ -558,7 +560,7 @@ export default function AlbumDetailClient({
       );
       fetchAlbum();
     } catch {
-      alert('Network error while applying moderation action.');
+      await alertDialog({ title: 'Network Error', message: 'Network error while applying moderation action.', tone: 'error' });
     } finally {
       setIsProcessingAction(false);
     }
@@ -572,11 +574,13 @@ export default function AlbumDetailClient({
 
   const handleBulkMediaDelete = async () => {
     if (!currentUser || currentUser.role !== 'admin' || selectedMediaIds.length === 0) return;
-    if (
-      !confirm(
-        `PERMANENT AUDIT ACTION: Delete ${selectedMediaIds.length} selected media file(s) from disk and this album?`
-      )
-    ) {
+    const confirmed = await confirmDialog({
+      title: 'Delete Selected Media',
+      message: `PERMANENT AUDIT ACTION: Delete ${selectedMediaIds.length} selected media file(s) from disk and this album?`,
+      confirmLabel: 'Delete Media',
+      tone: 'danger',
+    });
+    if (!confirmed) {
       return;
     }
     setIsProcessingAction(true);
@@ -593,7 +597,7 @@ export default function AlbumDetailClient({
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'Failed to delete selected media.');
+        await alertDialog({ title: 'Delete Failed', message: data.error || 'Failed to delete selected media.', tone: 'error' });
         return;
       }
       setSelectedMediaIds([]);
@@ -601,7 +605,7 @@ export default function AlbumDetailClient({
       setActionSuccessMessage(data.message || 'Selected media permanently deleted.');
       fetchAlbum();
     } catch {
-      alert('Network error deleting media.');
+      await alertDialog({ title: 'Network Error', message: 'Network error deleting media.', tone: 'error' });
     } finally {
       setIsProcessingAction(false);
     }
@@ -621,7 +625,11 @@ export default function AlbumDetailClient({
       setAlbum((previous) => previous ? { ...previous, coverMediaId: data.coverMediaId } : previous);
       setActionSuccessMessage('Album thumbnail updated.');
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'Could not update album cover.');
+      await alertDialog({
+        title: 'Cover Update Failed',
+        message: error instanceof Error ? error.message : 'Could not update album cover.',
+        tone: 'error',
+      });
     } finally {
       setSavingCoverId(null);
     }
@@ -629,15 +637,17 @@ export default function AlbumDetailClient({
 
   const handleAdminDelete = async () => {
     if (!currentUser || currentUser.role !== 'admin') {
-      alert('Only administrators can permanently delete albums.');
+      await alertDialog({ title: 'Restricted Action', message: 'Only administrators can permanently delete albums.', tone: 'error' });
       return;
     }
 
-    if (
-      !confirm(
-        `PERMANENT AUDIT ACTION: Are you sure you want to completely purge and delete "${album?.title}"? All associated media files will be deleted.`
-      )
-    ) {
+    const confirmed = await confirmDialog({
+      title: 'Delete Album Permanently',
+      message: `PERMANENT AUDIT ACTION: Completely purge and delete "${album?.title}"? All associated media files will be deleted.`,
+      confirmLabel: 'Delete Album',
+      tone: 'danger',
+    });
+    if (!confirmed) {
       return;
     }
 
@@ -656,14 +666,14 @@ export default function AlbumDetailClient({
 
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'Failed to delete album.');
+        await alertDialog({ title: 'Delete Failed', message: data.error || 'Failed to delete album.', tone: 'error' });
         return;
       }
 
-      alert('Album permanently deleted.');
+      await alertDialog({ title: 'Album Deleted', message: 'Album permanently deleted.', tone: 'success' });
       router.push('/albums');
     } catch {
-      alert('Failed to delete album.');
+      await alertDialog({ title: 'Delete Failed', message: 'Failed to delete album.', tone: 'error' });
     } finally {
       setIsProcessingAction(false);
     }

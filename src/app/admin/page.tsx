@@ -26,6 +26,7 @@ import {
   ExternalLink,
   Megaphone,
 } from 'lucide-react';
+import { useAppDialog } from '@/components/AppDialogProvider';
 
 interface AdminAlbum {
   id: string;
@@ -112,6 +113,7 @@ interface SystemTelemetry {
 }
 
 export default function AdminDashboardPage() {
+  const { confirmDialog, alertDialog } = useAppDialog();
   const [currentUser, setCurrentUser] = useState<AdminSession | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
 
@@ -211,6 +213,8 @@ export default function AdminDashboardPage() {
     visibility: 'public' as 'public' | 'unlisted',
     status: 'approved' as AdminAlbum['status'],
     rating: 'sfw' as AdminAlbum['rating'],
+    pin: '',
+    clearPin: false,
   });
 
   // Edit User modal state
@@ -316,7 +320,13 @@ export default function AdminDashboardPage() {
   }, [usersList, searchQuery]);
 
   const handleRoleChange = async (userId: string, newRole: string) => {
-    if (!confirm(`Change this user's role to ${newRole.toUpperCase()}?`)) return;
+    const confirmed = await confirmDialog({
+      title: 'Change User Role',
+      message: `Change this user's role to ${newRole.toUpperCase()}?`,
+      confirmLabel: 'Change Role',
+      tone: 'primary',
+    });
+    if (!confirmed) return;
     try {
       const res = await fetch('/api/admin/users', {
         method: 'POST',
@@ -332,10 +342,10 @@ export default function AdminDashboardPage() {
         setActionNotice(data.message || 'User role updated.');
         fetchUsers();
       } else {
-        alert(data.error || 'Failed to update role.');
+        await alertDialog({ title: 'Role Update Failed', message: data.error || 'Failed to update role.', tone: 'error' });
       }
     } catch {
-      alert('Network error while updating role.');
+      await alertDialog({ title: 'Network Error', message: 'Network error while updating role.', tone: 'error' });
     }
   };
 
@@ -361,17 +371,23 @@ export default function AdminDashboardPage() {
         setBanReason('');
         fetchUsers();
       } else {
-        alert(data.error || 'Failed to ban user.');
+        await alertDialog({ title: 'Ban Failed', message: data.error || 'Failed to ban user.', tone: 'error' });
       }
     } catch {
-      alert('Network error executing ban.');
+      await alertDialog({ title: 'Network Error', message: 'Network error executing ban.', tone: 'error' });
     } finally {
       setProcessingAction(false);
     }
   };
 
   const handleUnban = async (user: AdminUser) => {
-    if (!confirm(`Lift ban for @${user.username}?`)) return;
+    const confirmed = await confirmDialog({
+      title: 'Unban User',
+      message: `Lift ban for @${user.username}?`,
+      confirmLabel: 'Unban User',
+      tone: 'primary',
+    });
+    if (!confirmed) return;
     try {
       const res = await fetch('/api/admin/users', {
         method: 'POST',
@@ -386,15 +402,21 @@ export default function AdminDashboardPage() {
         setActionNotice(data.message || 'User unbanned.');
         fetchUsers();
       } else {
-        alert(data.error || 'Failed to unban user.');
+        await alertDialog({ title: 'Unban Failed', message: data.error || 'Failed to unban user.', tone: 'error' });
       }
     } catch {
-      alert('Network error unbanning user.');
+      await alertDialog({ title: 'Network Error', message: 'Network error unbanning user.', tone: 'error' });
     }
   };
 
   const handleDeleteUser = async (user: AdminUser) => {
-    if (!confirm(`PERMANENT DESTRUCTION: Delete user @${user.username} and all uploaded leaks? This cannot be undone.`)) {
+    const confirmed = await confirmDialog({
+      title: 'Delete User Permanently',
+      message: `PERMANENT DESTRUCTION: Delete user @${user.username} and all uploaded leaks? This cannot be undone.`,
+      confirmLabel: 'Delete Forever',
+      tone: 'danger',
+    });
+    if (!confirmed) {
       return;
     }
     try {
@@ -411,15 +433,21 @@ export default function AdminDashboardPage() {
         setActionNotice(data.message || 'User permanently deleted.');
         fetchUsers();
       } else {
-        alert(data.error || 'Failed to delete user.');
+        await alertDialog({ title: 'Delete Failed', message: data.error || 'Failed to delete user.', tone: 'error' });
       }
     } catch {
-      alert('Network error deleting user.');
+      await alertDialog({ title: 'Network Error', message: 'Network error deleting user.', tone: 'error' });
     }
   };
 
   const handlePruneDmca = async () => {
-    if (!confirm(`Prune statutory DMCA and moderation records older than ${pruneDays} days?`)) return;
+    const confirmed = await confirmDialog({
+      title: 'Prune Statutory Records',
+      message: `Prune statutory DMCA and moderation records older than ${pruneDays} days?`,
+      confirmLabel: 'Run Prune',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     setPruning(true);
     try {
       const res = await fetch('/api/admin/users', {
@@ -435,17 +463,23 @@ export default function AdminDashboardPage() {
         setActionNotice(data.message || 'Records pruned.');
         fetchTelemetry();
       } else {
-        alert(data.error || 'Failed to prune records.');
+        await alertDialog({ title: 'Prune Failed', message: data.error || 'Failed to prune records.', tone: 'error' });
       }
     } catch {
-      alert('Network error executing prune.');
+      await alertDialog({ title: 'Network Error', message: 'Network error executing prune.', tone: 'error' });
     } finally {
       setPruning(false);
     }
   };
 
   const handleTriggerDemotion = async () => {
-    if (!confirm('Scan and auto-demote inactive moderators (no activity in 30 days)?')) return;
+    const confirmed = await confirmDialog({
+      title: 'Trigger Inactive Demotion',
+      message: 'Scan and auto-demote inactive moderators (no activity in 30 days)?',
+      confirmLabel: 'Run Scan',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     try {
       const res = await fetch('/api/admin/system', {
         method: 'POST',
@@ -457,10 +491,10 @@ export default function AdminDashboardPage() {
         setActionNotice(data.message || 'Demotion routine completed.');
         fetchUsers();
       } else {
-        alert(data.error || 'Failed to execute demotion routine.');
+        await alertDialog({ title: 'Demotion Failed', message: data.error || 'Failed to execute demotion routine.', tone: 'error' });
       }
     } catch {
-      alert('Network error triggering demotion.');
+      await alertDialog({ title: 'Network Error', message: 'Network error triggering demotion.', tone: 'error' });
     }
   };
 
@@ -747,6 +781,7 @@ export default function AdminDashboardPage() {
                     <tbody className="divide-y divide-zinc-800/60 font-sans">
                       {filteredUsers.map((u) => {
                         const isSelf = u.id === currentUser?.id || u.username === currentUser?.username;
+                        const isProtectedRoot = u.username.toLowerCase() === 'uadmin';
                         const isBanned = u.status === 'banned';
                         const isSuspended = u.status === 'suspended';
 
@@ -772,9 +807,9 @@ export default function AdminDashboardPage() {
                             </td>
 
                             <td className="px-4 py-3">
-                              {isSelf ? (
+                              {isSelf || isProtectedRoot ? (
                                 <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-pink-500/20 text-pink-300 border border-pink-500/40">
-                                  ADMIN (ROOT)
+                                  {isProtectedRoot ? 'ADMIN (PROTECTED)' : 'ADMIN (ROOT)'}
                                 </span>
                               ) : (
                                 <select
@@ -822,7 +857,7 @@ export default function AdminDashboardPage() {
                             </td>
 
                             <td className="px-4 py-3 text-right">
-                              {!isSelf && (
+                              {!isSelf && !isProtectedRoot && (
                                 <div className="flex items-center justify-end gap-1.5">
                                   {isBanned ? (
                                     <button
@@ -982,6 +1017,8 @@ export default function AdminDashboardPage() {
                                     visibility: a.visibility,
                                     status: a.status,
                                     rating: a.rating,
+                                    pin: '',
+                                    clearPin: false,
                                   });
                                 }}
                                 className="px-2.5 py-1 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 text-violet-300 border border-violet-500/30 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
@@ -1052,7 +1089,13 @@ export default function AdminDashboardPage() {
                 <button
                   type="button"
                   onClick={async () => {
-                    if (!confirm(`Permanently delete all ${recycleBinAlbums.length} album(s) in the Recycle Bin?`)) return;
+                    const confirmed = await confirmDialog({
+                      title: 'Empty Albums Recycle Bin',
+                      message: `Permanently delete all ${recycleBinAlbums.length} album(s) in the Recycle Bin?`,
+                      confirmLabel: 'Empty Bin',
+                      tone: 'danger',
+                    });
+                    if (!confirmed) return;
                     const res = await fetch('/api/admin/albums', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
@@ -1074,7 +1117,13 @@ export default function AdminDashboardPage() {
                 <button
                   type="button"
                   onClick={async () => {
-                    if (!confirm(`Permanently clear all ${recycleBinReports.length} resolved/dismissed report(s)?`)) return;
+                    const confirmed = await confirmDialog({
+                      title: 'Clear Archived Reports',
+                      message: `Permanently clear all ${recycleBinReports.length} resolved/dismissed report(s)?`,
+                      confirmLabel: 'Clear Reports',
+                      tone: 'danger',
+                    });
+                    if (!confirmed) return;
                     const res = await fetch('/api/admin/albums', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
@@ -1142,7 +1191,13 @@ export default function AdminDashboardPage() {
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    if (!confirm(`Permanently delete "${a.title}" and all its files?`)) return;
+                                    const confirmed = await confirmDialog({
+                                      title: 'Delete Album Forever',
+                                      message: `Permanently delete "${a.title}" and all its files?`,
+                                      confirmLabel: 'Delete Forever',
+                                      tone: 'danger',
+                                    });
+                                    if (!confirmed) return;
                                     const res = await fetch('/api/admin/albums', {
                                       method: 'POST',
                                       headers: { 'Content-Type': 'application/json' },
@@ -1239,7 +1294,13 @@ export default function AdminDashboardPage() {
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  if (!confirm('Permanently delete this report record?')) return;
+                                  const confirmed = await confirmDialog({
+                                    title: 'Delete Report',
+                                    message: 'Permanently delete this report record?',
+                                    confirmLabel: 'Delete Report',
+                                    tone: 'danger',
+                                  });
+                                  if (!confirmed) return;
                                   const res = await fetch('/api/admin/albums', {
                                     method: 'POST',
                                     headers: { 'Content-Type': 'application/json' },
@@ -1923,10 +1984,22 @@ export default function AdminDashboardPage() {
                   e.preventDefault();
                   setProcessingAction(true);
                   try {
+                    const payload: Record<string, unknown> = {
+                      title: editAlbumForm.title,
+                      description: editAlbumForm.description,
+                      visibility: editAlbumForm.visibility,
+                      status: editAlbumForm.status,
+                      rating: editAlbumForm.rating,
+                    };
+                    if (editAlbumForm.clearPin) {
+                      payload.pin = '';
+                    } else if (editAlbumForm.pin.trim()) {
+                      payload.pin = editAlbumForm.pin.trim();
+                    }
                     const res = await fetch(`/api/albums/${editingAlbum.id}`, {
                       method: 'PATCH',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(editAlbumForm),
+                      body: JSON.stringify(payload),
                     });
                     const data = await res.json();
                     if (!res.ok) throw new Error(data.error || 'Update failed');
@@ -1984,10 +2057,42 @@ export default function AdminDashboardPage() {
                       <option value="pending_review">pending_review</option>
                       <option value="restricted">restricted</option>
                       <option value="rejected">rejected</option>
-                      <option value="draft">draft</option>
                     </select>
                   </div>
                 </div>
+                {editAlbumForm.visibility === 'unlisted' && (
+                  <div className="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-2">
+                    <label className="block text-zinc-300 font-semibold">
+                      Optional PIN for Unlisted Album (4–12 digits)
+                    </label>
+                    <input
+                      type="password"
+                      maxLength={12}
+                      disabled={editAlbumForm.clearPin}
+                      placeholder="Leave blank to keep existing / no PIN"
+                      value={editAlbumForm.pin}
+                      onChange={(e) =>
+                        setEditAlbumForm((f) => ({ ...f, pin: e.target.value.replace(/\D/g, '') }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-white font-mono outline-none focus:border-pink-500 disabled:opacity-40"
+                    />
+                    <label className="inline-flex items-center gap-2 text-[11px] text-zinc-400 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editAlbumForm.clearPin}
+                        onChange={(e) =>
+                          setEditAlbumForm((f) => ({
+                            ...f,
+                            clearPin: e.target.checked,
+                            pin: e.target.checked ? '' : f.pin,
+                          }))
+                        }
+                        className="rounded border-zinc-700"
+                      />
+                      <span>Remove existing PIN (make unlisted without PIN)</span>
+                    </label>
+                  </div>
+                )}
                 <div className="flex justify-end gap-2 pt-2 border-t border-zinc-800">
                   <button type="button" onClick={() => setEditingAlbum(null)} className="px-4 py-2 rounded-xl bg-zinc-900 text-zinc-300 cursor-pointer">
                     Cancel

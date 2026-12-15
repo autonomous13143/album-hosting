@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { recordInterestTags } from '@/lib/interests';
 import { buildAlbumPath } from '@/lib/seo';
+import { useAppDialog } from '@/components/AppDialogProvider';
 
 export interface AlbumCardData {
   id: string;
@@ -81,6 +82,7 @@ function formatAutoDeleteRemaining(autoDeleteAt: string | Date, nowMs: number): 
 }
 
 export default function AlbumCard({ album, discreetMode = false }: AlbumCardProps) {
+  const { alertDialog } = useAppDialog();
   const [isHovered, setIsHovered] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
   const [saved, setSaved] = useState(Boolean(album.isSaved));
@@ -105,10 +107,10 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
         setSaved(data.saved);
         if (data.saved) recordInterestTags(album.tags, 2);
       } else {
-        alert(data.error || 'Please sign in to save and bookmark albums.');
+        await alertDialog({ title: 'Bookmark', message: data.error || 'Please sign in to save and bookmark albums.', tone: 'info' });
       }
     } catch {
-      alert('Failed to bookmark album.');
+      await alertDialog({ title: 'Bookmark Failed', message: 'Failed to bookmark album.', tone: 'error' });
     } finally {
       setSaving(false);
     }

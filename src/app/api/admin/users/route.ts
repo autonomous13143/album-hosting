@@ -126,6 +126,31 @@ export async function POST(request: Request) {
 
     const targetUser = targetList[0];
 
+    const protectedRootUsernames = new Set([
+      'uadmin',
+      ...(process.env.ROOT_ADMIN_USERNAME ? [process.env.ROOT_ADMIN_USERNAME.trim().toLowerCase()] : []),
+    ]);
+    const isProtectedRoot = protectedRootUsernames.has(targetUser.username.toLowerCase());
+
+    if (isProtectedRoot) {
+      const blockedByAction =
+        action === 'ban' ||
+        action === 'delete' ||
+        (action === 'setRole' && role !== 'admin') ||
+        (action === 'editUser' && (
+          (role && role !== 'admin') ||
+          (status && status !== 'active') ||
+          (typeof username === 'string' && username.trim().toLowerCase() !== targetUser.username.toLowerCase()) ||
+          (typeof newPassword === 'string' && newPassword.trim().length > 0)
+        ));
+      if (blockedByAction) {
+        return NextResponse.json(
+          { error: `Root administrator @${targetUser.username} is protected and cannot be deleted, banned, renamed, or downgraded.` },
+          { status: 403 }
+        );
+      }
+    }
+
     switch (action) {
       case 'ban': {
         const now = new Date();

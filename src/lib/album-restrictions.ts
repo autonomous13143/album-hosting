@@ -62,12 +62,11 @@ export async function getRestrictedMediaModeratorsMap(
 
 export function canViewRestrictedAlbum(
   user: SessionPayload | null,
-  ownerId: string,
+  _ownerId: string,
   restrictingModeratorId: string | null | undefined,
 ) {
   return Boolean(user && (
     isAdmin(user) ||
-    user.userId === ownerId ||
     (!!restrictingModeratorId && user.userId === restrictingModeratorId)
   ));
 }

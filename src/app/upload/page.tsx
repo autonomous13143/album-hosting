@@ -202,6 +202,8 @@ export default function UploadPage() {
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const queueRef = useRef<QueueItem[]>([]);
   const [isOffline, setIsOffline] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const dragDepthRef = useRef(0);
 
   useEffect(() => {
     queueRef.current = queue;
@@ -289,19 +291,6 @@ export default function UploadPage() {
   const totalMB = (totalBytes / (1024 * 1024)).toFixed(1);
   const guestMaxMB = 500;
   const isOverGuestLimit = isGuest && totalBytes > guestMaxMB * 1024 * 1024;
-
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files) return;
-    addFilesToQueue(Array.from(e.target.files));
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  };
-
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    if (e.dataTransfer.files) {
-      addFilesToQueue(Array.from(e.dataTransfer.files));
-    }
-  };
 
   const addFilesToQueue = async (files: File[]) => {
     setGeneralError(null);
@@ -408,6 +397,129 @@ export default function UploadPage() {
       })();
     }
   };
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!e.target.files) return;
+    void addFilesToQueue(Array.from(e.target.files));
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const collectFilesFromDataTransfer = async (dt: DataTransfer): Promise<File[]> => {
+    const items = Array.from(dt.items || []);
+    const entries = items
+      .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
+      .filter((entry): entry is FileSystemEntry => Boolean(entry));
+
+    if (entries.length === 0) {
+      return Array.from(dt.files || []);
+    }
+
+    const readEntry = async (entry: FileSystemEntry): Promise<File[]> => {
+      if (entry.isFile) {
+        return new Promise((resolve) => {
+          (entry as FileSystemFileEntry).file(
+            (file) => resolve([file]),
+            () => resolve([])
+          );
+        });
+      }
+      if (entry.isDirectory) {
+        const reader = (entry as FileSystemDirectoryEntry).createReader();
+        const allChildren: FileSystemEntry[] = [];
+        const readBatch = (): Promise<void> =>
+          new Promise((resolve) => {
+            reader.readEntries(
+              (batch) => {
+                if (!batch.length) {
+                  resolve();
+                  return;
+                }
+                allChildren.push(...batch);
+                void readBatch().then(resolve);
+              },
+              () => resolve()
+            );
+          });
+        await readBatch();
+        const nested = await Promise.all(allChildren.map(readEntry));
+        return nested.flat();
+      }
+      return [];
+    };
+
+    const collected = (await Promise.all(entries.map(readEntry))).flat();
+    return collected.length > 0 ? collected : Array.from(dt.files || []);
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDraggingFiles(false);
+    if (uploading) return;
+    if (e.dataTransfer) {
+      const dropped = await collectFilesFromDataTransfer(e.dataTransfer);
+      if (dropped.length > 0) {
+        void addFilesToQueue(dropped);
+      }
+    }
+  };
+
+  // Window-level drag & drop so dropping anywhere on the Upload page on PC works cleanly
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const hasFiles = (e: DragEvent) =>
+      Array.from(e.dataTransfer?.types || []).includes('Files');
+
+    const onWindowDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e) || uploading) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDraggingFiles(true);
+    };
+
+    const onWindowDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = uploading ? 'none' : 'copy';
+      }
+    };
+
+    const onWindowDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) {
+        setIsDraggingFiles(false);
+      }
+    };
+
+    const onWindowDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setIsDraggingFiles(false);
+      if (uploading || !e.dataTransfer) return;
+      if (uploadSourceTab !== 'direct') {
+        setUploadSourceTab('direct');
+      }
+      void collectFilesFromDataTransfer(e.dataTransfer).then((dropped) => {
+        if (dropped.length > 0) void addFilesToQueue(dropped);
+      });
+    };
+
+    window.addEventListener('dragenter', onWindowDragEnter);
+    window.addEventListener('dragover', onWindowDragOver);
+    window.addEventListener('dragleave', onWindowDragLeave);
+    window.addEventListener('drop', onWindowDrop);
+    return () => {
+      window.removeEventListener('dragenter', onWindowDragEnter);
+      window.removeEventListener('dragover', onWindowDragOver);
+      window.removeEventListener('dragleave', onWindowDragLeave);
+      window.removeEventListener('drop', onWindowDrop);
+    };
+  }, [uploading, uploadSourceTab]);
 
   const handleAddConnectedAlbum = async () => {
     const raw = connectedAlbumInput.trim();
@@ -1193,7 +1305,18 @@ export default function UploadPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0a0a0d] text-white py-4 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[#0a0a0d] text-white py-4 px-4 sm:px-6 lg:px-8 relative">
+      {isDraggingFiles && !uploading && (
+        <div className="fixed inset-0 z-50 pointer-events-none bg-black/65 backdrop-blur-sm flex items-center justify-center p-6 animate-fade-in">
+          <div className="max-w-md w-full rounded-3xl border-2 border-dashed border-pink-400 bg-[#121216]/95 p-8 text-center shadow-[0_0_60px_rgba(236,72,153,0.35)] space-y-2">
+            <div className="w-14 h-14 rounded-2xl bg-[#ec4899] text-white flex items-center justify-center mx-auto shadow-lg shadow-pink-500/40 animate-bounce">
+              <UploadCloud className="w-7 h-7" />
+            </div>
+            <p className="text-base font-black text-white">Drop files or folders anywhere</p>
+            <p className="text-xs text-pink-200/80">Supports images &amp; videos up to 200 items</p>
+          </div>
+        </div>
+      )}
       <div className="max-w-7xl mx-auto space-y-2.5">
         {/* Minimal Creator / Anonymous Pill */}
         <div className="px-3.5 py-2 rounded-xl bg-[#121216] border border-zinc-800/80 flex items-center justify-between gap-2">
@@ -1292,14 +1415,29 @@ export default function UploadPage() {
             {uploadSourceTab === 'direct' ? (
               /* Direct File Dropzone (Compact) */
               <div
-                onDragOver={(e) => e.preventDefault()}
+                onDragEnter={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!uploading) setIsDraggingFiles(true);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (e.dataTransfer) e.dataTransfer.dropEffect = uploading ? 'none' : 'copy';
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
                 onDrop={handleDrop}
                 onClick={() => {
                   if (!uploading) fileInputRef.current?.click();
                 }}
-                className={`relative border-2 border-dashed rounded-2xl p-6 sm:p-8 text-center transition-all cursor-pointer group ${
+                className={`relative border-2 border-dashed rounded-2xl p-6 sm:p-8 text-center transition-all duration-200 cursor-pointer group ${
                   uploading
                     ? 'border-zinc-800 bg-[#0d0d11] cursor-not-allowed opacity-60'
+                    : isDraggingFiles
+                    ? 'border-pink-400 bg-pink-500/10 ring-2 ring-pink-500/40 scale-[1.01]'
                     : 'border-zinc-800 hover:border-pink-500/60 bg-[#0d0d11] hover:bg-[#101016]'
                 }`}
               >
@@ -1419,16 +1557,18 @@ export default function UploadPage() {
             )}
 
             {uploading && (
-              <div className="p-3.5 rounded-xl bg-[#0d0d11] border border-pink-500/30 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-pink-300">{uploadProgressText}</span>
-                  <span className="font-mono text-white font-bold">{overallProgress}%</span>
+              <div className="p-3.5 rounded-xl bg-[#0d0d11] border border-pink-500/40 space-y-2 shadow-[0_0_24px_rgba(236,72,153,0.15)]">
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="font-bold text-pink-300 truncate">{uploadProgressText}</span>
+                  <span className="font-mono text-white font-bold shrink-0">{overallProgress}%</span>
                 </div>
-                <div className="w-full h-2 rounded-full bg-zinc-800 overflow-hidden">
+                <div className="relative w-full h-3 rounded-full bg-zinc-800/90 overflow-hidden">
                   <div
-                    className="h-full bg-[#ec4899] transition-all duration-200 ease-out"
+                    className="relative h-full rounded-full bg-gradient-to-r from-[#ec4899] via-fuchsia-400 to-violet-500 transition-all duration-300 ease-out overflow-hidden"
                     style={{ width: `${overallProgress}%` }}
-                  />
+                  >
+                    <div className="absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/35 to-transparent upload-fill-shimmer" />
+                  </div>
                 </div>
               </div>
             )}
@@ -1508,15 +1648,36 @@ export default function UploadPage() {
                           )}
 
                           {item.mediaType === 'video' && (
-                            <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-sky-300 flex items-center gap-1">
+                            <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-sky-300 flex items-center gap-1 z-10">
                               <FileVideo className="w-2.5 h-2.5" />
                               {item.sourceType === 'embed' ? 'EMBED' : 'VID'}
                             </span>
                           )}
                           {item.sourceType === 'external_image' && (
-                            <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-violet-300">
+                            <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-violet-300 z-10">
                               EXT IMG
                             </span>
+                          )}
+
+                          {/* Liquid Filling Animation Overlay while Uploading */}
+                          {item.status === 'uploading' && (
+                            <div className="absolute inset-0 bg-black/45 pointer-events-none z-20 flex items-center justify-center">
+                              <div
+                                className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-[#ec4899]/75 via-pink-500/55 to-fuchsia-400/40 border-t-2 border-pink-300 shadow-[0_-4px_16px_rgba(236,72,153,0.75)] transition-all duration-200 ease-out overflow-hidden"
+                                style={{ height: `${pct}%` }}
+                              >
+                                <div className="absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent upload-fill-shimmer" />
+                              </div>
+                              <span className="relative z-10 px-2 py-0.5 rounded-full bg-black/75 border border-pink-400/50 text-[11px] font-mono font-black text-white shadow-lg">
+                                {pct}%
+                              </span>
+                            </div>
+                          )}
+
+                          {item.status === 'completed' && (
+                            <div className="absolute top-1.5 right-1.5 z-20 w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-md">
+                              <Check className="w-3 h-3" />
+                            </div>
                           )}
                         </div>
 
@@ -1965,23 +2126,34 @@ export default function UploadPage() {
               )}
             </div>
 
-            {/* Primary Upload CTA at the end so Album Details are reviewed first */}
+            {/* Primary Upload CTA at the end with internal filling progress */}
             <button
               type="submit"
               disabled={uploading || queue.length === 0}
-              className="w-full py-3.5 rounded-xl bg-[#ec4899] hover:bg-pink-500 disabled:opacity-40 disabled:hover:bg-[#ec4899] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-pink-950/50 transition-all cursor-pointer disabled:cursor-not-allowed"
+              className="relative overflow-hidden w-full py-3.5 rounded-xl bg-zinc-900 border border-pink-500/40 disabled:opacity-40 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-pink-950/50 transition-all cursor-pointer disabled:cursor-not-allowed"
             >
-              {uploading ? (
-                <>
-                  <div className="w-4 h-4 border-2 border-white/25 border-t-white rounded-full animate-spin" />
-                  <span>Uploading ({overallProgress}%)</span>
-                </>
-              ) : (
-                <>
-                  <UploadCloud className="w-4 h-4" />
-                  <span>{queue.length > 0 ? `Upload ${queue.length} ${queue.length === 1 ? 'file' : 'files'}` : 'Upload files'}</span>
-                </>
-              )}
+              <span
+                aria-hidden="true"
+                className="absolute inset-y-0 left-0 bg-gradient-to-r from-[#ec4899] via-fuchsia-500 to-violet-500 transition-all duration-300 ease-out"
+                style={{ width: uploading ? `${overallProgress}%` : '100%' }}
+              >
+                {uploading && (
+                  <span className="absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent upload-fill-shimmer" />
+                )}
+              </span>
+              <span className="relative z-10 flex items-center justify-center gap-2">
+                {uploading ? (
+                  <>
+                    <div className="w-4 h-4 border-2 border-white/25 border-t-white rounded-full animate-spin" />
+                    <span>Uploading ({overallProgress}%)</span>
+                  </>
+                ) : (
+                  <>
+                    <UploadCloud className="w-4 h-4" />
+                    <span>{queue.length > 0 ? `Upload ${queue.length} ${queue.length === 1 ? 'file' : 'files'}` : 'Upload files'}</span>
+                  </>
+                )}
+              </span>
             </button>
           </div>
         </form>

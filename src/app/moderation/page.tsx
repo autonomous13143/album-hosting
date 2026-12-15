@@ -32,6 +32,7 @@ import {
 } from '@/lib/dmca';
 import { MediaStrip, type MediaStripItem } from '@/components/moderation/MediaStrip';
 import LinkifiedText from '@/components/LinkifiedText';
+import { useAppDialog } from '@/components/AppDialogProvider';
 
 interface ModUser {
   id: string;
@@ -97,10 +98,12 @@ interface ModLog {
   id: string;
   entityId: string;
   entityType: string;
+  albumId?: string | null;
+  isAdminFollowUp?: boolean;
   action: string;
   reason?: string;
   createdAt: string;
-  moderator: { id: string; username: string };
+  moderator: { id: string; username: string; role?: string };
 }
 
 interface ModStats {
@@ -164,7 +167,21 @@ function formatModTimeAgo(dateInput: string | number | Date): string {
   return `${Math.floor(diffHr / 24)} days ago`;
 }
 
+const RESTRICT_PRESET_REASONS = [
+  'Underage',
+  'Non-consensual / Copyright',
+  'Spam / Misleading',
+  'Other',
+] as const;
+
+const REJECT_PRESET_REASONS = [
+  'No underage',
+  'Resolved issue',
+  'Other',
+] as const;
+
 export default function ModerationPortalPage() {
+  const { confirmDialog, alertDialog } = useAppDialog();
   const [currentUser, setCurrentUser] = useState<ModUser | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
 
@@ -187,14 +204,23 @@ export default function ModerationPortalPage() {
   const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
 
   const [logs, setLogs] = useState<ModLog[]>([]);
+  const [logRoleFilter, setLogRoleFilter] = useState<'all' | 'admin' | 'moderator'>('all');
   const [auditPage, setAuditPage] = useState(1);
   const [stats, setStats] = useState<ModStats | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [nowTs, setNowTs] = useState(0);
 
-  // Restrict Modal
-  const [restrictAlbumTarget, setRestrictAlbumTarget] = useState<PendingAlbum | null>(null);
-  const [restrictReason, setRestrictReason] = useState('Non-consensual or policy violation');
+  // Unified Restrict / Reject Reason Dialog
+  const [albumActionModal, setAlbumActionModal] = useState<{
+    entityId: string;
+    title: string;
+    action: 'restrict' | 'reject';
+    reportId?: string;
+    dmcaTicket?: DmcaTicketItem;
+  } | null>(null);
+  const [actionReasonPreset, setActionReasonPreset] = useState<string>(RESTRICT_PRESET_REASONS[0]);
+  const [actionReasonDetails, setActionReasonDetails] = useState('');
+  const [submittingActionModal, setSubmittingActionModal] = useState(false);
 
   // DMCA Dossier Modal
   const [selectedTicket, setSelectedTicket] = useState<DmcaTicketItem | null>(null);
@@ -210,14 +236,14 @@ export default function ModerationPortalPage() {
   // Lock background scroll when modal is open
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    if (restrictAlbumTarget || selectedTicket) {
+    if (albumActionModal || selectedTicket) {
       const prev = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
       return () => {
         document.body.style.overflow = prev;
       };
     }
-  }, [restrictAlbumTarget, selectedTicket]);
+  }, [albumActionModal, selectedTicket]);
 
   const fetchStaffChat = useCallback(async () => {
     try {
@@ -299,6 +325,20 @@ export default function ModerationPortalPage() {
       .catch(() => setCheckingAuth(false));
   }, [fetchQueue, fetchCommunityReports]);
 
+  const openActionReasonModal = (target: {
+    entityId: string;
+    title: string;
+    action: 'restrict' | 'reject';
+    reportId?: string;
+    dmcaTicket?: DmcaTicketItem;
+  }) => {
+    setAlbumActionModal(target);
+    setActionReasonPreset(
+      target.action === 'restrict' ? RESTRICT_PRESET_REASONS[0] : REJECT_PRESET_REASONS[0]
+    );
+    setActionReasonDetails('');
+  };
+
   const handleAlbumAction = async (
     entityId: string,
     action: 'approve' | 'reject' | 'restrict' | 'restore' | 'delete',
@@ -312,15 +352,15 @@ export default function ModerationPortalPage() {
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'Action failed.');
+        await alertDialog({ title: 'Action Failed', message: data.error || 'Action failed.', tone: 'error' });
         return;
       }
       setActionMessage(data.message);
       setTimeout(() => setActionMessage(null), 4000);
-      setRestrictAlbumTarget(null);
+      setAlbumActionModal(null);
       void fetchQueue();
     } catch {
-      alert('Network error.');
+      await alertDialog({ title: 'Network Error', message: 'Network error.', tone: 'error' });
     }
   };
 
@@ -336,55 +376,63 @@ export default function ModerationPortalPage() {
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'Action failed.');
+        await alertDialog({ title: 'Action Failed', message: data.error || 'Action failed.', tone: 'error' });
         return;
       }
       setActionMessage(data.message);
       setTimeout(() => setActionMessage(null), 4000);
       void fetchQueue();
     } catch {
-      alert('Network error.');
+      await alertDialog({ title: 'Network Error', message: 'Network error.', tone: 'error' });
     }
   };
 
   const handleUpdateReport = async (
     reportId: string,
     status: 'pending' | 'resolved' | 'dismissed',
-    restrictAlbum = false
+    restrictAlbum = false,
+    actionNotes?: string
   ) => {
     try {
       const res = await fetch('/api/reports', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reportId, status, restrictAlbum }),
+        body: JSON.stringify({ reportId, status, restrictAlbum, actionNotes }),
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'Failed to update report.');
+        await alertDialog({ title: 'Report Update Failed', message: data.error || 'Failed to update report.', tone: 'error' });
         return;
       }
       setActionMessage(restrictAlbum ? 'Album restricted & report resolved.' : data.message);
       setTimeout(() => setActionMessage(null), 4000);
+      setAlbumActionModal(null);
       void fetchCommunityReports();
       void fetchQueue();
     } catch {
-      alert('Network error.');
+      await alertDialog({ title: 'Network Error', message: 'Network error.', tone: 'error' });
     }
   };
 
   const handleDeleteReport = async (reportId: string) => {
-    if (!confirm('Permanently delete this report record?')) return;
+    const confirmed = await confirmDialog({
+      title: 'Delete Report Record',
+      message: 'Permanently delete this report record?',
+      confirmLabel: 'Delete Report',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
     try {
       const res = await fetch(`/api/reports?id=${encodeURIComponent(reportId)}`, { method: 'DELETE' });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'Failed to delete report.');
+        await alertDialog({ title: 'Delete Failed', message: data.error || 'Failed to delete report.', tone: 'error' });
         return;
       }
       setActionMessage('Report deleted.');
       void fetchCommunityReports();
     } catch {
-      alert('Network error.');
+      await alertDialog({ title: 'Network Error', message: 'Network error.', tone: 'error' });
     }
   };
 
@@ -412,16 +460,18 @@ export default function ModerationPortalPage() {
 
   const handleDmcaQuickAction = async (
     ticket: DmcaTicketItem,
-    mode: 'hold' | 'restrict' | 'reject'
+    mode: 'hold' | 'restrict' | 'reject',
+    customReason?: string
   ) => {
     const status = mode === 'reject' ? 'rejected' : 'pending';
     const restrictAlbum = mode === 'restrict';
     const resolutionReason =
-      mode === 'hold'
+      customReason?.trim() ||
+      (mode === 'hold'
         ? 'Held for user reply / clarification.'
         : mode === 'restrict'
         ? 'Album restricted pending DMCA review.'
-        : 'DMCA notice rejected.';
+        : 'DMCA notice rejected.');
 
     try {
       const res = await fetch('/api/dmca', {
@@ -437,7 +487,7 @@ export default function ModerationPortalPage() {
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || 'Failed to update DMCA ticket.');
+        await alertDialog({ title: 'DMCA Update Failed', message: data.error || 'Failed to update DMCA ticket.', tone: 'error' });
         return;
       }
       setActionMessage(
@@ -448,9 +498,47 @@ export default function ModerationPortalPage() {
           : `DMCA ${ticket.token} rejected.`
       );
       setTimeout(() => setActionMessage(null), 4000);
+      setAlbumActionModal(null);
       void fetchQueue();
     } catch {
-      alert('Network error.');
+      await alertDialog({ title: 'Network Error', message: 'Network error.', tone: 'error' });
+    }
+  };
+
+  const handleConfirmActionReasonModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!albumActionModal) return;
+    if (actionReasonPreset === 'Other' && !actionReasonDetails.trim()) {
+      await alertDialog({
+        title: 'Reason Required',
+        message: 'Please describe the reason in the text box when choosing Other.',
+        tone: 'info',
+      });
+      return;
+    }
+    const finalReason = actionReasonDetails.trim()
+      ? `${actionReasonPreset}: ${actionReasonDetails.trim()}`
+      : actionReasonPreset;
+
+    setSubmittingActionModal(true);
+    try {
+      if (albumActionModal.dmcaTicket) {
+        await handleDmcaQuickAction(
+          albumActionModal.dmcaTicket,
+          albumActionModal.action === 'restrict' ? 'restrict' : 'reject',
+          finalReason
+        );
+      } else if (albumActionModal.reportId) {
+        if (albumActionModal.action === 'restrict') {
+          await handleUpdateReport(albumActionModal.reportId, 'resolved', true, finalReason);
+        } else {
+          await handleUpdateReport(albumActionModal.reportId, 'dismissed', false, finalReason);
+        }
+      } else {
+        await handleAlbumAction(albumActionModal.entityId, albumActionModal.action, finalReason);
+      }
+    } finally {
+      setSubmittingActionModal(false);
     }
   };
 
@@ -755,8 +843,14 @@ export default function ModerationPortalPage() {
                           </button>
                           {isAdmin && (
                             <button
-                              onClick={() => {
-                                if (confirm(`Move "${album.title}" to Recycle Bin?`)) {
+                              onClick={async () => {
+                                const confirmed = await confirmDialog({
+                                  title: 'Move Album to Recycle Bin',
+                                  message: `Move "${album.title}" to Recycle Bin?`,
+                                  confirmLabel: 'Move to Bin',
+                                  tone: 'danger',
+                                });
+                                if (confirmed) {
                                   void handleAlbumAction(album.id, 'delete');
                                 }
                               }}
@@ -823,8 +917,14 @@ export default function ModerationPortalPage() {
                         </button>
                         {isAdmin && (
                           <button
-                            onClick={() => {
-                              if (confirm(`Permanently delete restricted file "${item.originalName}"?`)) {
+                            onClick={async () => {
+                              const confirmed = await confirmDialog({
+                                title: 'Delete Restricted File',
+                                message: `Permanently delete restricted file "${item.originalName}"?`,
+                                confirmLabel: 'Delete File',
+                                tone: 'danger',
+                              });
+                              if (confirmed) {
                                 void handleRestrictedMediaAction(item.id, 'delete');
                               }
                             }}
@@ -841,18 +941,66 @@ export default function ModerationPortalPage() {
               </div>
             )}
 
-            {/* Audit Logs & Work (10 per page) */}
+            {/* Audit Logs & Work (Scoped to self for mods; Filterable All/Admins/Mods for admins) */}
             <div className="space-y-2">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400">Audit Logs &amp; Work</h2>
-              {logs.length === 0 ? (
-                <div className="p-6 rounded-2xl bg-[#121216] border border-zinc-800 text-center text-xs text-zinc-500">
-                  No moderation actions logged yet.
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                    {isAdmin ? 'Audit Logs & Work' : 'My Moderation Activity'}
+                  </h2>
+                  {!isAdmin && (
+                    <p className="text-[11px] text-zinc-500 mt-0.5">
+                      Your actions &amp; admin responses on restricted items
+                    </p>
+                  )}
                 </div>
-              ) : (() => {
+                {isAdmin && (
+                  <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800">
+                    {(
+                      [
+                        { id: 'all', label: 'All Staff' },
+                        { id: 'admin', label: 'Admins Only' },
+                        { id: 'moderator', label: 'Moderators Only' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setLogRoleFilter(opt.id);
+                          setAuditPage(1);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                          logRoleFilter === opt.id
+                            ? 'bg-[#ec4899] text-white'
+                            : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {(() => {
+                const filteredLogs = isAdmin
+                  ? logs.filter((l) =>
+                      logRoleFilter === 'all' ? true : l.moderator.role === logRoleFilter
+                    )
+                  : logs;
+
+                if (filteredLogs.length === 0) {
+                  return (
+                    <div className="p-6 rounded-2xl bg-[#121216] border border-zinc-800 text-center text-xs text-zinc-500">
+                      No moderation actions logged yet.
+                    </div>
+                  );
+                }
+
                 const perPage = 10;
-                const totalPages = Math.max(1, Math.ceil(logs.length / perPage));
+                const totalPages = Math.max(1, Math.ceil(filteredLogs.length / perPage));
                 const safePage = Math.min(auditPage, totalPages);
-                const pageLogs = logs.slice((safePage - 1) * perPage, safePage * perPage);
+                const pageLogs = filteredLogs.slice((safePage - 1) * perPage, safePage * perPage);
                 const pageNums: (number | '...')[] = [];
                 if (totalPages <= 5) {
                   for (let p = 1; p <= totalPages; p++) pageNums.push(p);
@@ -883,30 +1031,80 @@ export default function ModerationPortalPage() {
                             {pageLogs.map((l) => {
                               const isExpanded = Boolean(expandedItems[l.id]);
                               const reasonText = l.reason || '—';
+                              const isRestoreOrApprove = l.action === 'restore' || l.action === 'approve';
+                              const isAdminUnrestricted = l.moderator.role === 'admin' && l.action === 'restore';
+                              const actionBadgeClass = isAdminUnrestricted
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : isRestoreOrApprove
+                                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                  : l.action === 'delete'
+                                    ? 'bg-red-500/15 border-red-500/40 text-red-300'
+                                    : l.action === 'restrict'
+                                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                      : 'bg-pink-500/15 border-pink-500/30 text-pink-300';
+                              const actionLabel = isAdminUnrestricted
+                                ? 'Admin Unrestricted'
+                                : isRestoreOrApprove
+                                  ? l.isAdminFollowUp
+                                    ? 'Admin Approved'
+                                    : l.action
+                                  : l.action === 'delete'
+                                    ? l.isAdminFollowUp
+                                      ? 'Admin Deleted'
+                                      : 'delete'
+                                    : l.action;
+                              const rowHighlightClass = l.isAdminFollowUp
+                                ? isRestoreOrApprove
+                                  ? 'bg-emerald-500/[0.04]'
+                                  : l.action === 'delete'
+                                    ? 'bg-red-500/[0.04]'
+                                    : ''
+                                : '';
                               return (
-                                <tr key={l.id} className="hover:bg-zinc-900/40 align-top">
+                                <tr key={l.id} className={`hover:bg-zinc-900/40 align-top ${rowHighlightClass}`}>
                                   <td className="py-2.5 px-3 font-bold text-white whitespace-nowrap">
-                                    @{l.moderator.username}
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <span>@{l.moderator.username}</span>
+                                      {l.moderator.role && (
+                                        <span className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[9px] font-black uppercase text-zinc-300">
+                                          {l.moderator.role === 'admin' ? 'ADMIN' : 'MOD'}
+                                        </span>
+                                      )}
+                                    </div>
                                   </td>
                                   <td className="py-2.5 px-3 whitespace-nowrap">
-                                    <span className="px-2 py-0.5 rounded bg-pink-500/15 border border-pink-500/30 text-pink-300 font-bold uppercase text-[10px]">
-                                      {l.action}
+                                    <span className={`px-2 py-0.5 rounded border font-bold uppercase text-[10px] ${actionBadgeClass}`}>
+                                      {actionLabel}
                                     </span>
                                   </td>
                                   <td className="py-2.5 px-3 font-mono text-[11px] whitespace-nowrap">
-                                    {l.entityType === 'album' ? (
-                                      <Link
-                                        href={`/albums/${l.entityId}`}
-                                        target="_blank"
-                                        className="text-sky-400 hover:text-sky-300 hover:underline inline-flex items-center gap-1"
-                                        title={`Open album ${l.entityId}`}
-                                      >
-                                        <span>{l.entityId.slice(0, 8)}</span>
-                                      </Link>
+                                    {l.albumId ? (
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <Link
+                                          href={`/albums/${l.albumId}`}
+                                          target="_blank"
+                                          className="text-sky-400 hover:text-sky-300 hover:underline inline-flex items-center gap-1"
+                                          title={`Open album ${l.albumId}`}
+                                        >
+                                          <span>{l.entityId.slice(0, 8)}</span>
+                                        </Link>
+                                        {l.entityType === 'media' && (
+                                          <span className="px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[9px] font-sans font-bold uppercase text-zinc-400">
+                                            MEDIA
+                                          </span>
+                                        )}
+                                      </div>
                                     ) : (
-                                      <span className="text-zinc-400" title={l.entityId}>
-                                        {l.entityId.slice(0, 8)}
-                                      </span>
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <span className="text-zinc-400" title={l.entityId}>
+                                          {l.entityId.slice(0, 8)}
+                                        </span>
+                                        {l.entityType === 'media' && (
+                                          <span className="px-1 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-[9px] font-sans font-bold uppercase text-zinc-400">
+                                            MEDIA
+                                          </span>
+                                        )}
+                                      </div>
                                     )}
                                   </td>
                                   <td className="py-2.5 px-3 text-zinc-300 max-w-[180px] sm:max-w-[320px]">
@@ -1075,19 +1273,41 @@ export default function ModerationPortalPage() {
                           <span>Approve</span>
                         </button>
                         <button
-                          onClick={() => {
-                            setRestrictAlbumTarget(album);
-                            setRestrictReason('Policy violation');
-                          }}
+                          onClick={() =>
+                            openActionReasonModal({
+                              entityId: album.id,
+                              title: album.title,
+                              action: 'restrict',
+                            })
+                          }
                           className="px-3 py-1.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Lock className="w-3.5 h-3.5" />
                           <span>Restrict</span>
                         </button>
+                        <button
+                          onClick={() =>
+                            openActionReasonModal({
+                              entityId: album.id,
+                              title: album.title,
+                              action: 'reject',
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-full bg-zinc-900 hover:bg-pink-500/20 border border-zinc-700 hover:border-pink-500/40 text-zinc-200 hover:text-pink-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Reject</span>
+                        </button>
                         {isAdmin && (
                           <button
-                            onClick={() => {
-                              if (confirm(`Move "${album.title}" to Recycle Bin?`)) {
+                            onClick={async () => {
+                              const confirmed = await confirmDialog({
+                                title: 'Move Album to Recycle Bin',
+                                message: `Move "${album.title}" to Recycle Bin?`,
+                                confirmLabel: 'Move to Bin',
+                                tone: 'danger',
+                              });
+                              if (confirmed) {
                                 void handleAlbumAction(album.id, 'delete');
                               }
                             }}
@@ -1215,7 +1435,14 @@ export default function ModerationPortalPage() {
                         {rep.status === 'pending' ? (
                           <>
                             <button
-                              onClick={() => void handleUpdateReport(rep.id, 'resolved', true)}
+                              onClick={() =>
+                                openActionReasonModal({
+                                  entityId: rep.entityId,
+                                  title: rep.album?.title || rep.entityId,
+                                  action: 'restrict',
+                                  reportId: rep.id,
+                                })
+                              }
                               className={`px-3 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer border transition-all ${
                                 rep.album?.status === 'restricted'
                                   ? 'bg-amber-500 text-zinc-950 border-amber-300 shadow-lg shadow-amber-500/25'
@@ -1226,11 +1453,18 @@ export default function ModerationPortalPage() {
                               <span>{rep.album?.status === 'restricted' ? 'Restricted ✓' : 'Restrict'}</span>
                             </button>
                             <button
-                              onClick={() => void handleUpdateReport(rep.id, 'dismissed', false)}
+                              onClick={() =>
+                                openActionReasonModal({
+                                  entityId: rep.entityId,
+                                  title: rep.album?.title || rep.entityId,
+                                  action: 'reject',
+                                  reportId: rep.id,
+                                })
+                              }
                               className="px-3 py-1.5 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <X className="w-3.5 h-3.5" />
-                              <span>Dismiss</span>
+                              <span>Reject / Dismiss</span>
                             </button>
                           </>
                         ) : (
@@ -1247,9 +1481,15 @@ export default function ModerationPortalPage() {
                         )}
                         {isAdmin && (
                           <button
-                            onClick={() => {
+                            onClick={async () => {
                               if (rep.album) {
-                                if (confirm(`Move "${rep.album.title}" to Recycle Bin?`)) {
+                                const confirmed = await confirmDialog({
+                                  title: 'Move Album to Recycle Bin',
+                                  message: `Move "${rep.album.title}" to Recycle Bin?`,
+                                  confirmLabel: 'Move to Bin',
+                                  tone: 'danger',
+                                });
+                                if (confirmed) {
                                   void handleAlbumAction(rep.album.id, 'delete');
                                 }
                               } else {
@@ -1387,7 +1627,14 @@ export default function ModerationPortalPage() {
                             </button>
                             <button
                               disabled={isCompleted || isRejected || isAlbumRestricted}
-                              onClick={() => void handleDmcaQuickAction(ticket, 'restrict')}
+                              onClick={() =>
+                                openActionReasonModal({
+                                  entityId: ticket.targetAlbum?.id || ticket.id,
+                                  title: ticket.targetAlbum?.title || ticket.token,
+                                  action: 'restrict',
+                                  dmcaTicket: ticket,
+                                })
+                              }
                               className={`px-3 py-1.5 rounded-full border text-xs font-bold inline-flex items-center gap-1 transition-all ${
                                 isAlbumRestricted || isCompleted
                                   ? 'bg-amber-500 text-zinc-950 border-amber-300 shadow-lg shadow-amber-500/25 cursor-default'
@@ -1401,7 +1648,14 @@ export default function ModerationPortalPage() {
                             </button>
                             <button
                               disabled={isCompleted || isRejected}
-                              onClick={() => void handleDmcaQuickAction(ticket, 'reject')}
+                              onClick={() =>
+                                openActionReasonModal({
+                                  entityId: ticket.targetAlbum?.id || ticket.id,
+                                  title: ticket.targetAlbum?.title || ticket.token,
+                                  action: 'reject',
+                                  dmcaTicket: ticket,
+                                })
+                              }
                               className={`px-3 py-1.5 rounded-full border text-xs font-bold inline-flex items-center gap-1 transition-all ${
                                 isRejected
                                   ? 'bg-pink-600 text-white border-pink-400 shadow-lg shadow-pink-500/25 cursor-default'
@@ -1454,8 +1708,14 @@ export default function ModerationPortalPage() {
                             Unrestrict
                           </button>
                           <button
-                            onClick={() => {
-                              if (confirm(`Move "${a.title}" to Recycle Bin?`)) {
+                            onClick={async () => {
+                              const confirmed = await confirmDialog({
+                                title: 'Move Album to Recycle Bin',
+                                message: `Move "${a.title}" to Recycle Bin?`,
+                                confirmLabel: 'Move to Bin',
+                                tone: 'danger',
+                              });
+                              if (confirmed) {
                                 void handleAlbumAction(a.id, 'delete');
                               }
                             }}
@@ -1546,8 +1806,14 @@ export default function ModerationPortalPage() {
                           Unrestrict
                         </button>
                         <button
-                          onClick={() => {
-                            if (confirm(`Permanently delete restricted file "${item.originalName}"?`)) {
+                          onClick={async () => {
+                            const confirmed = await confirmDialog({
+                              title: 'Delete Restricted File',
+                              message: `Permanently delete restricted file "${item.originalName}"?`,
+                              confirmLabel: 'Delete File',
+                              tone: 'danger',
+                            });
+                            if (confirmed) {
                               void handleRestrictedMediaAction(item.id, 'delete');
                             }
                           }}
@@ -1581,7 +1847,7 @@ export default function ModerationPortalPage() {
               </button>
             </div>
 
-            <div className="max-h-80 overflow-y-auto flex flex-col gap-[2px] pr-1">
+            <div className="max-h-96 overflow-y-auto flex flex-col gap-2.5 pr-1">
               {staffMessages.length === 0 ? (
                 <p className="text-xs text-zinc-500 text-center py-6">No staff messages yet.</p>
               ) : (
@@ -1590,21 +1856,44 @@ export default function ModerationPortalPage() {
                   return (
                     <div
                       key={msg.id}
-                      className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                      className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
                     >
                       <div
-                        className={`max-w-[82%] px-3 py-2 rounded-2xl text-xs whitespace-pre-wrap break-words ${
+                        className={`max-w-[86%] sm:max-w-lg px-3.5 py-2.5 rounded-2xl text-xs space-y-1.5 shadow-sm ${
                           isMine
-                            ? 'bg-[#ec4899] text-white rounded-br-sm'
-                            : 'bg-zinc-900 border border-zinc-800 text-zinc-200 rounded-bl-sm'
+                            ? 'bg-[#ec4899] text-white rounded-br-sm border border-pink-400/40'
+                            : 'bg-zinc-900/95 border border-zinc-800 text-zinc-200 rounded-bl-sm'
                         }`}
                       >
-                        <LinkifiedText text={msg.message} />
-                      </div>
-                      <div className="mt-0.5 px-1 text-[10px] text-zinc-500 flex items-center gap-1">
-                        <span className="font-semibold text-zinc-400">@{msg.senderName}</span>
-                        <span>·</span>
-                        <span>{formatModTimeAgo(msg.createdAt)}</span>
+                        <div className="flex items-center justify-between gap-3 text-[11px]">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-bold text-white truncate">@{msg.senderName}</span>
+                            {msg.senderRole && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
+                                  isMine
+                                    ? 'bg-white/15 text-white border-white/25'
+                                    : 'bg-violet-500/20 text-violet-300 border-violet-500/30'
+                                }`}
+                              >
+                                {msg.senderRole === 'admin' ? 'ADMIN' : 'MOD'}
+                              </span>
+                            )}
+                          </div>
+                          <span className={`text-[10px] shrink-0 ${isMine ? 'text-white/80' : 'text-zinc-500'}`}>
+                            {formatModTimeAgo(msg.createdAt)}
+                          </span>
+                        </div>
+                        <p className="whitespace-pre-wrap break-words leading-relaxed">
+                          <LinkifiedText
+                            text={msg.message}
+                            linkClassName={
+                              isMine
+                                ? 'text-white font-semibold underline underline-offset-2 hover:text-zinc-100 break-all'
+                                : 'text-sky-300 hover:text-sky-200 font-semibold underline underline-offset-2 break-all'
+                            }
+                          />
+                        </p>
                       </div>
                     </div>
                   );
@@ -1632,29 +1921,106 @@ export default function ModerationPortalPage() {
           </section>
         )}
 
-        {/* Restrict Modal */}
-        {restrictAlbumTarget && (
+        {/* Unified Restrict / Reject Reason Dialog */}
+        {albumActionModal && (
           <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="max-w-md w-full rounded-2xl bg-[#121216] border border-zinc-800 p-5 space-y-4">
-              <h3 className="text-sm font-bold text-white">Restrict &ldquo;{restrictAlbumTarget.title}&rdquo;</h3>
-              <textarea
-                rows={3}
-                value={restrictReason}
-                onChange={(e) => setRestrictReason(e.target.value)}
-                className="w-full p-3 rounded-xl bg-zinc-900 border border-zinc-700 text-xs text-white outline-none"
-              />
-              <div className="flex justify-end gap-2">
-                <button onClick={() => setRestrictAlbumTarget(null)} className="px-3.5 py-2 rounded-xl bg-zinc-900 text-xs text-zinc-300 cursor-pointer">
+            <form
+              onSubmit={handleConfirmActionReasonModal}
+              className="max-w-md w-full rounded-2xl bg-[#121216] border border-zinc-800 p-5 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-zinc-800 pb-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border shrink-0 ${
+                      albumActionModal.action === 'restrict'
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        : 'bg-pink-500/15 border-pink-500/40 text-pink-300'
+                    }`}
+                  >
+                    {albumActionModal.action === 'restrict' ? 'Restrict' : 'Reject'}
+                  </span>
+                  <h3 className="text-sm font-bold text-white truncate">
+                    {albumActionModal.title}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAlbumActionModal(null)}
+                  className="p-1 rounded-lg text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                  Select Reason
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {(albumActionModal.action === 'restrict'
+                    ? RESTRICT_PRESET_REASONS
+                    : REJECT_PRESET_REASONS
+                  ).map((preset) => {
+                    const active = actionReasonPreset === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setActionReasonPreset(preset)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                          active
+                            ? albumActionModal.action === 'restrict'
+                              ? 'bg-amber-500 text-zinc-950 border-amber-400'
+                              : 'bg-[#ec4899] text-white border-pink-400'
+                            : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-700'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-semibold text-zinc-400">
+                  {actionReasonPreset === 'Other' ? 'Describe reason (required)' : 'Additional notes (optional)'}
+                </label>
+                <textarea
+                  rows={3}
+                  required={actionReasonPreset === 'Other'}
+                  placeholder="Enter reason or moderator notes..."
+                  value={actionReasonDetails}
+                  onChange={(e) => setActionReasonDetails(e.target.value)}
+                  className="w-full p-3 rounded-xl bg-zinc-900 border border-zinc-700 focus:border-pink-500 text-xs text-white outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => setAlbumActionModal(null)}
+                  className="px-3.5 py-2 rounded-xl bg-zinc-900 text-xs text-zinc-300 cursor-pointer"
+                >
                   Cancel
                 </button>
                 <button
-                  onClick={() => void handleAlbumAction(restrictAlbumTarget.id, 'restrict', restrictReason)}
-                  className="px-4 py-2 rounded-xl bg-amber-500 text-zinc-950 text-xs font-bold cursor-pointer"
+                  type="submit"
+                  disabled={submittingActionModal}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 ${
+                    albumActionModal.action === 'restrict'
+                      ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
+                      : 'bg-[#ec4899] hover:bg-pink-500 text-white'
+                  }`}
                 >
-                  Confirm Restrict
+                  {submittingActionModal
+                    ? 'Saving...'
+                    : albumActionModal.action === 'restrict'
+                    ? 'Confirm Restrict'
+                    : 'Confirm Reject'}
                 </button>
               </div>
-            </div>
+            </form>
           </div>
         )}
 

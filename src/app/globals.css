@@ -43,6 +43,19 @@ html:not(.light) :where(a, button):hover { filter: brightness(1.08); }
   border-radius: 9999px;
 }
 
+@keyframes uploadFillShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.upload-fill-shimmer {
+  animation: uploadFillShimmer 1.4s ease-in-out infinite;
+}
+
 ::-webkit-scrollbar-thumb:hover {
   background: #ec4899;
 }

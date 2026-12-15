@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
-import { albums, albumItems, posts, mediaAssets, users, likes, savedAlbums } from '@/db/schema';
+import { albums, albumItems, posts, mediaAssets, users, likes, savedAlbums, moderationLogs } from '@/db/schema';
 import { eq, inArray, and, desc, sql, like, isNull, or, gt } from 'drizzle-orm';
 import {
   getCurrentUser,
@@ -321,8 +321,8 @@ export async function GET(request: Request, { params }: RouteParams) {
 
     if (isProtected) {
       const adminCanBypass = canBypassPrivatePin(user);
-      if (adminCanBypass || isOwner) {
-        adminBypassed = adminCanBypass;
+      if (adminCanBypass) {
+        adminBypassed = true;
       } else {
         const actorKey = getPinActorKey(request, user);
         const albumPreview = {
@@ -539,6 +539,15 @@ export async function DELETE(request: Request, { params }: RouteParams) {
       }
       const filesToRemove = await collectAlbumFiles(id);
       await db.delete(albums).where(eq(albums.id, id));
+      await db.insert(moderationLogs).values({
+        id: crypto.randomUUID(),
+        entityId: id,
+        entityType: 'album',
+        moderatorId: user.userId,
+        action: 'delete',
+        reason: 'Permanently deleted by Administrator.',
+        createdAt: new Date(),
+      });
       await removeFiles(filesToRemove);
       invalidateCachePrefix('albums:');
       invalidateCachePrefix('reels:');
@@ -552,6 +561,17 @@ export async function DELETE(request: Request, { params }: RouteParams) {
       .update(albums)
       .set({ deletedAt: new Date(), deletedBy: user.userId, updatedAt: new Date() })
       .where(eq(albums.id, id));
+    if (isAdmin(user)) {
+      await db.insert(moderationLogs).values({
+        id: crypto.randomUUID(),
+        entityId: id,
+        entityType: 'album',
+        moderatorId: user.userId,
+        action: 'delete',
+        reason: 'Moved to Recycle Bin by Administrator.',
+        createdAt: new Date(),
+      });
+    }
     invalidateCachePrefix('albums:');
     invalidateCachePrefix('reels:');
     invalidateCachePrefix('uploads-acl:');
@@ -720,6 +740,43 @@ export async function PATCH(request: Request, { params }: RouteParams) {
     }
 
     await db.update(albums).set(updates).where(eq(albums.id, id));
+
+    if (adminUser && updates.status && updates.status !== album.status) {
+      const now = new Date();
+      if (album.status === 'restricted' && updates.status === 'approved') {
+        const linkedItems = await db
+          .select({ postId: albumItems.postId })
+          .from(albumItems)
+          .where(eq(albumItems.albumId, id));
+        const postIds = linkedItems.map((i) => i.postId);
+        if (postIds.length > 0) {
+          await db
+            .update(posts)
+            .set({ status: 'approved', restrictionNotes: null, updatedAt: now })
+            .where(inArray(posts.id, postIds));
+        }
+        await db.insert(moderationLogs).values({
+          id: crypto.randomUUID(),
+          entityId: id,
+          entityType: 'album',
+          moderatorId: user.userId,
+          action: 'restore',
+          reason: 'Admin unrestricted album.',
+          createdAt: now,
+        });
+      } else if (updates.status === 'restricted') {
+        await db.insert(moderationLogs).values({
+          id: crypto.randomUUID(),
+          entityId: id,
+          entityType: 'album',
+          moderatorId: user.userId,
+          action: 'restrict',
+          reason: 'Restricted by Administrator.',
+          createdAt: now,
+        });
+      }
+    }
+
     invalidateCachePrefix('albums:');
     invalidateCachePrefix('reels:');
     invalidateCachePrefix('uploads-acl:');

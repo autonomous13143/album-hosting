@@ -3,6 +3,7 @@ import { getCurrentUser } from '@/lib/auth';
 import { db, ensureDbInitialized } from '@/db';
 import { users } from '@/db/schema';
 import { eq } from 'drizzle-orm';
+import { invalidateCachePrefix } from '@/lib/cache';
 
 export async function PATCH(request: Request) {
   try {
@@ -37,8 +38,12 @@ export async function PATCH(request: Request) {
     }
 
     await db.update(users).set(updates).where(eq(users.id, user.userId));
+    invalidateCachePrefix(`user-session:${user.userId}`);
+    if (avatarUrl !== undefined) {
+      invalidateCachePrefix('uploads-acl:');
+    }
 
-    return NextResponse.json({ success: true, message: 'Profile updated successfully.' });
+    return NextResponse.json({ success: true, avatarUrl, message: 'Profile updated successfully.' });
   } catch (error) {
     console.error('Update profile error:', error);
     return NextResponse.json({ error: 'Failed to update profile.' }, { status: 500 });
