@@ -149,7 +149,6 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
       {/* Top: Clean 3:4 Thumbnail */}
       <Link
         href={albumHref}
-        onContextMenu={(e) => e.preventDefault()}
         className="relative w-full aspect-[3/4] block cursor-pointer select-none overflow-hidden bg-black"
       >
         {coverUrl && !coverFailed ? (

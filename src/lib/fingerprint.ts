@@ -316,50 +316,57 @@ export async function registerBlockedFingerprint(input: {
     const perceptualHash = input.perceptualHash || null;
     const externalUrlHash = input.externalUrl ? hashCanonicalUrl(input.externalUrl) : null;
 
-    const matchConditions = [];
+    const activeWindowCond = and(
+      eq(blockedMediaFingerprints.isActive, 1),
+      or(isNull(blockedMediaFingerprints.expiresAt), gt(blockedMediaFingerprints.expiresAt, now))
+    );
+
     if (sha256) {
-      matchConditions.push(eq(blockedMediaFingerprints.sha256, sha256));
-    }
-    if (externalUrlHash) {
-      matchConditions.push(eq(blockedMediaFingerprints.externalUrlHash, externalUrlHash));
-    }
-    if (perceptualHash) {
-      matchConditions.push(
-        and(
-          eq(blockedMediaFingerprints.perceptualHash, perceptualHash),
-          eq(blockedMediaFingerprints.mediaType, input.mediaType)
-        )
-      );
+      const shaMatch = await db
+        .select({ id: blockedMediaFingerprints.id })
+        .from(blockedMediaFingerprints)
+        .where(and(activeWindowCond, eq(blockedMediaFingerprints.sha256, sha256)))
+        .limit(1);
+      if (shaMatch[0]) {
+        return shaMatch[0].id;
+      }
     }
 
-    if (matchConditions.length > 0) {
-      const candidates = await db
+    if (externalUrlHash) {
+      const urlMatch = await db
+        .select({ id: blockedMediaFingerprints.id })
+        .from(blockedMediaFingerprints)
+        .where(
+          and(
+            activeWindowCond,
+            eq(blockedMediaFingerprints.externalUrlHash, externalUrlHash),
+            ...(sha256 ? [isNull(blockedMediaFingerprints.sha256)] : [])
+          )
+        )
+        .limit(1);
+      if (urlMatch[0]) {
+        return urlMatch[0].id;
+      }
+    }
+
+    if (perceptualHash) {
+      const perceptualMatches = await db
         .select({
           id: blockedMediaFingerprints.id,
-          sha256: blockedMediaFingerprints.sha256,
-          perceptualHash: blockedMediaFingerprints.perceptualHash,
-          externalUrlHash: blockedMediaFingerprints.externalUrlHash,
         })
         .from(blockedMediaFingerprints)
         .where(
           and(
-            eq(blockedMediaFingerprints.isActive, 1),
-            or(isNull(blockedMediaFingerprints.expiresAt), gt(blockedMediaFingerprints.expiresAt, now)),
-            or(...matchConditions)
+            activeWindowCond,
+            eq(blockedMediaFingerprints.perceptualHash, perceptualHash),
+            eq(blockedMediaFingerprints.mediaType, input.mediaType),
+            ...(sha256 ? [isNull(blockedMediaFingerprints.sha256)] : [])
           )
         )
-        .limit(10);
+        .limit(5);
 
-      const exactDup = candidates.find((row) => {
-        if (sha256 && row.sha256 === sha256) return true;
-        if (sha256 && row.sha256 && row.sha256 !== sha256) return false;
-        if (externalUrlHash && row.externalUrlHash === externalUrlHash) return true;
-        if (perceptualHash && row.perceptualHash === perceptualHash) return true;
-        return false;
-      });
-
-      if (exactDup) {
-        return exactDup.id;
+      if (perceptualMatches[0]) {
+        return perceptualMatches[0].id;
       }
     }
 
