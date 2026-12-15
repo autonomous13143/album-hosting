@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
-import { albums, mediaAssets, albumItems, posts } from '@/db/schema';
+import { albums, mediaAssets, albumItems, posts, moderationLogs } from '@/db/schema';
+import crypto from 'crypto';
 import { eq, and, isNull } from 'drizzle-orm';
 import { getCurrentUser, canManageContent, isAdmin } from '@/lib/auth';
 import { removeFiles } from '@/lib/purge';
@@ -81,6 +82,18 @@ export async function DELETE(request: Request, { params }: RouteParams) {
     // 4. Safely remove unreferenced physical files from storage AFTER DB commit
     if (filesToRemove.length > 0) {
       await removeFiles(filesToRemove);
+    }
+
+    if (isAdmin(user)) {
+      await db.insert(moderationLogs).values({
+        id: crypto.randomUUID(),
+        entityId: mediaId,
+        entityType: 'media',
+        moderatorId: user.userId,
+        action: 'delete',
+        reason: 'Deleted media item by Administrator.',
+        createdAt: new Date(),
+      });
     }
 
     invalidateCachePrefix('albums:');

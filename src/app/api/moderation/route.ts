@@ -344,8 +344,61 @@ export async function GET(request: Request) {
         createdAt: m.createdAt,
       }));
 
+    const adminViewer = isAdmin(user);
+
     // 4. Recent moderation action logs
-    const logs = await db
+    // Admins see all logs; Moderators see their own actions PLUS Admin follow-up
+    // responses (unrestrict/restore, approve, delete) on items/albums they restricted.
+    let involvedEntityIds = new Set<string>();
+    if (!adminViewer) {
+      const myRestrictedRows = await db
+        .select({
+          entityId: moderationLogs.entityId,
+          entityType: moderationLogs.entityType,
+        })
+        .from(moderationLogs)
+        .where(
+          and(
+            eq(moderationLogs.moderatorId, user.userId),
+            eq(moderationLogs.action, 'restrict')
+          )
+        );
+
+      involvedEntityIds = new Set<string>(myRestrictedRows.map((r) => r.entityId));
+      const restrictedMediaIds = myRestrictedRows
+        .filter((r) => r.entityType === 'media')
+        .map((r) => r.entityId);
+
+      if (restrictedMediaIds.length > 0) {
+        const mediaParents = await db
+          .select({
+            id: mediaAssets.id,
+            albumId: mediaAssets.albumId,
+            postId: mediaAssets.postId,
+          })
+          .from(mediaAssets)
+          .where(inArray(mediaAssets.id, restrictedMediaIds));
+        for (const mp of mediaParents) {
+          if (mp.albumId) involvedEntityIds.add(mp.albumId);
+          if (mp.postId) involvedEntityIds.add(mp.postId);
+        }
+      }
+    }
+
+    const logWhere = adminViewer
+      ? undefined
+      : involvedEntityIds.size > 0
+        ? or(
+            eq(moderationLogs.moderatorId, user.userId),
+            and(
+              eq(users.role, 'admin'),
+              inArray(moderationLogs.entityId, Array.from(involvedEntityIds)),
+              inArray(moderationLogs.action, ['restore', 'approve', 'delete'])
+            )
+          )
+        : eq(moderationLogs.moderatorId, user.userId);
+
+    const rawLogs = await db
       .select({
         id: moderationLogs.id,
         entityId: moderationLogs.entityId,
@@ -356,15 +409,40 @@ export async function GET(request: Request) {
         moderator: {
           id: users.id,
           username: users.username,
+          role: users.role,
         },
       })
       .from(moderationLogs)
       .innerJoin(users, eq(moderationLogs.moderatorId, users.id))
+      .where(logWhere)
       .orderBy(desc(moderationLogs.createdAt))
       .limit(200);
 
-    // 5. Dashboard Metrics Calculation (bounded to 5 months for scale)
-    const totalRes = await db.select({ count: sql<number>`count(*)` }).from(moderationLogs);
+    const mediaLogIds = Array.from(
+      new Set(rawLogs.filter((l) => l.entityType === 'media').map((l) => l.entityId))
+    );
+    const mediaAlbumMap = new Map<string, string>();
+    if (mediaLogIds.length > 0) {
+      const mediaRows = await db
+        .select({ id: mediaAssets.id, albumId: mediaAssets.albumId })
+        .from(mediaAssets)
+        .where(inArray(mediaAssets.id, mediaLogIds));
+      for (const mr of mediaRows) {
+        if (mr.albumId) mediaAlbumMap.set(mr.id, mr.albumId);
+      }
+    }
+
+    const logs = rawLogs.map((l) => ({
+      ...l,
+      albumId: l.entityType === 'album' ? l.entityId : mediaAlbumMap.get(l.entityId) ?? null,
+      isAdminFollowUp: !adminViewer && l.moderator.id !== user.userId && l.moderator.role === 'admin',
+    }));
+
+    // 5. Dashboard Metrics Calculation (bounded to 5 months; scoped to self for moderators)
+    const totalRes = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(moderationLogs)
+      .where(adminViewer ? undefined : eq(moderationLogs.moderatorId, user.userId));
     const totalActions = Number(totalRes[0]?.count || 0);
 
     const now = new Date();
@@ -376,13 +454,25 @@ export async function GET(request: Request) {
         createdAt: moderationLogs.createdAt,
       })
       .from(moderationLogs)
-      .where(gte(moderationLogs.createdAt, fiveMonthsWindowStart));
+      .where(
+        adminViewer
+          ? gte(moderationLogs.createdAt, fiveMonthsWindowStart)
+          : and(
+              gte(moderationLogs.createdAt, fiveMonthsWindowStart),
+              eq(moderationLogs.moderatorId, user.userId)
+            )
+      );
 
     const monthLogs = recentWindowLogs.filter((l) => new Date(l.createdAt) >= startOfMonth);
     const thisMonthActions = monthLogs.length;
     const monthlyApprove = monthLogs.filter((l) => l.action === 'approve' || l.action === 'restore').length;
     const monthlyRestrict = monthLogs.filter((l) => l.action === 'restrict').length;
-    const monthlyDmca = dmcaList.filter((t) => new Date(t.updatedAt) >= startOfMonth && t.status !== 'pending').length;
+    const monthlyDmca = dmcaList.filter(
+      (t) =>
+        new Date(t.updatedAt) >= startOfMonth &&
+        ['completed', 'rejected', 'takedown_complete', 'closed'].includes(t.status) &&
+        (adminViewer || t.handledBy === user.userId)
+    ).length;
 
     // 5-month rolling action counts (handles year boundary e.g. Nov, Dec, Jan, Feb, Mar)
     const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

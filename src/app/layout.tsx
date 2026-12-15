@@ -6,6 +6,7 @@ import LegalFooter from '@/components/LegalFooter';
 import AgeGateModal from '@/components/AgeGateModal';
 import AnnouncementBanner from '@/components/AnnouncementBanner';
 import CaptureGuard from '@/components/CaptureGuard';
+import AppDialogProvider from '@/components/AppDialogProvider';
 
 import { getConfiguredSiteUrl } from '@/lib/seo';
 
@@ -84,12 +85,14 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-full flex flex-col bg-[#08090d] text-zinc-100 font-sans selection:bg-violet-500/30 selection:text-violet-200">
-        <AgeGateModal />
-        <CaptureGuard />
-        <Navbar />
-        <AnnouncementBanner />
-        <main className="flex-1">{children}</main>
-        <LegalFooter />
+        <AppDialogProvider>
+          <AgeGateModal />
+          <CaptureGuard />
+          <Navbar />
+          <AnnouncementBanner />
+          <main className="flex-1">{children}</main>
+          <LegalFooter />
+        </AppDialogProvider>
       </body>
     </html>
   );

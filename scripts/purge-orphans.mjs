@@ -12,7 +12,7 @@ const isPg = dbUrl.startsWith('postgres://') || dbUrl.startsWith('postgresql://'
 const uploadDir = path.resolve(process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads'));
 const doDelete = process.argv.includes('--delete');
 const staleHoursArg = process.argv.find((arg) => arg.startsWith('--stale-hours='));
-const staleHours = Math.max(1, Number(staleHoursArg?.split('=')[1]) || 24);
+const staleHours = Math.max(1, Number(staleHoursArg?.split('=')[1]) || 12);
 const staleMs = staleHours * 60 * 60 * 1000;
 const staleCutoffDate = new Date(Date.now() - staleMs);
 const staleCutoffSec = Math.floor(staleCutoffDate.getTime() / 1000);

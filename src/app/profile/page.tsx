@@ -28,9 +28,11 @@ import {
   Lock,
   Play,
   Link2,
+  Clock,
 } from 'lucide-react';
 import LinkifiedText from '@/components/LinkifiedText';
 import { invalidateClientCache } from '@/lib/client-cache';
+import { useAppDialog } from '@/components/AppDialogProvider';
 
 interface ConnectedAlbumItem {
   id: string;
@@ -96,6 +98,9 @@ function ProfileContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const justUploaded = searchParams.get('uploaded') === 'true';
+  const uploadedVisibility = searchParams.get('visibility');
+  const uploadedStatus = searchParams.get('status');
+  const { confirmDialog, alertDialog } = useAppDialog();
 
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
@@ -243,10 +248,10 @@ function ProfileContent() {
         setChatMessageInput('');
         fetchCommunityChat();
       } else {
-        alert(data.error || 'Failed to send message.');
+        await alertDialog({ title: 'Message Failed', message: data.error || 'Failed to send message.', tone: 'error' });
       }
     } catch {
-      alert('Network error while sending message.');
+      await alertDialog({ title: 'Network Error', message: 'Network error while sending message.', tone: 'error' });
     } finally {
       setSendingCommunityChat(false);
     }
@@ -357,7 +362,11 @@ function ProfileContent() {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
-      alert('Please select an image file (JPG, PNG, WebP, or GIF).');
+      await alertDialog({
+        title: 'Invalid File Type',
+        message: 'Please select an image file (JPG, PNG, WebP, GIF, or AVIF).',
+        tone: 'error',
+      });
       return;
     }
     setUploadingAvatar(true);
@@ -372,12 +381,25 @@ function ProfileContent() {
       });
       const data = await res.json();
       if (!res.ok || !data.asset?.filePath) {
-        alert(data.error || 'Failed to upload profile picture.');
+        await alertDialog({ title: 'Upload Failed', message: data.error || 'Failed to upload profile picture.', tone: 'error' });
         return;
       }
-      setEditAvatarUrl(data.asset.filePath);
+      const nextAvatarUrl: string = data.asset.filePath;
+      setEditAvatarUrl(nextAvatarUrl);
+
+      // Persist immediately so avatar displays even if modal is closed without pressing Save
+      const saveRes = await fetch('/api/users/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ avatarUrl: nextAvatarUrl }),
+      });
+      if (saveRes.ok) {
+        setCurrentUser((prev) => (prev ? { ...prev, avatarUrl: nextAvatarUrl } : prev));
+        invalidateClientCache('/api/auth/me');
+        window.dispatchEvent(new Event('auth-state-changed'));
+      }
     } catch {
-      alert('Network error while uploading profile picture.');
+      await alertDialog({ title: 'Network Error', message: 'Network error while uploading profile picture.', tone: 'error' });
     } finally {
       setUploadingAvatar(false);
       e.target.value = '';
@@ -400,12 +422,14 @@ function ProfileContent() {
       const data = await res.json();
       if (res.ok) {
         setEditProfileOpen(false);
+        invalidateClientCache('/api/auth/me');
+        window.dispatchEvent(new Event('auth-state-changed'));
         fetchUser();
       } else {
-        alert(data.error || 'Failed to update profile.');
+        await alertDialog({ title: 'Update Failed', message: data.error || 'Failed to update profile.', tone: 'error' });
       }
     } catch {
-      alert('Network error while updating profile.');
+      await alertDialog({ title: 'Network Error', message: 'Network error while updating profile.', tone: 'error' });
     } finally {
       setSavingProfile(false);
     }
@@ -482,7 +506,13 @@ function ProfileContent() {
 
   const handleDeleteMediaItem = async (mediaId: string) => {
     if (!editingAlbum || deletingMediaId) return;
-    if (!confirm('Are you sure you want to permanently delete this media file from the album?')) return;
+    const confirmed = await confirmDialog({
+      title: 'Delete Media File',
+      message: 'Are you sure you want to permanently delete this media file from the album?',
+      confirmLabel: 'Delete File',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
 
     setDeletingMediaId(mediaId);
     try {
@@ -494,10 +524,10 @@ function ProfileContent() {
         setEditAlbumMedia((prev) => prev.filter((m) => m.id !== mediaId));
         fetchMyAlbums();
       } else {
-        alert(data.error || 'Failed to delete media file.');
+        await alertDialog({ title: 'Delete Failed', message: data.error || 'Failed to delete media file.', tone: 'error' });
       }
     } catch {
-      alert('Network error while deleting media file.');
+      await alertDialog({ title: 'Network Error', message: 'Network error while deleting media file.', tone: 'error' });
     } finally {
       setDeletingMediaId(null);
     }
@@ -542,7 +572,13 @@ function ProfileContent() {
   };
 
   const handleDeleteAlbum = async (id: string, albumTitle: string) => {
-    if (!confirm(`Are you sure you want to permanently delete "${albumTitle}"?`)) return;
+    const confirmed = await confirmDialog({
+      title: 'Delete Album',
+      message: `Are you sure you want to permanently delete "${albumTitle}"?`,
+      confirmLabel: 'Delete Album',
+      tone: 'danger',
+    });
+    if (!confirmed) return;
 
     try {
       const res = await fetch(`/api/albums/${id}`, { method: 'DELETE' });
@@ -550,10 +586,10 @@ function ProfileContent() {
         setAlbums((prev) => prev.filter((a) => a.id !== id));
       } else {
         const err = await res.json();
-        alert(err.error || 'Failed to delete album.');
+        await alertDialog({ title: 'Delete Failed', message: err.error || 'Failed to delete album.', tone: 'error' });
       }
     } catch {
-      alert('Network error while deleting album.');
+      await alertDialog({ title: 'Network Error', message: 'Network error while deleting album.', tone: 'error' });
     }
   };
 
@@ -925,10 +961,28 @@ function ProfileContent() {
           <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-950/40 border border-emerald-500/40 text-emerald-200 text-xs flex items-center gap-2.5 shadow-lg">
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             <div>
-              <strong className="text-white block font-semibold">Album Published to Your Profile!</strong>
-              <span className="text-[11px] text-zinc-300">
-                Your album is now active in your profile and will appear publicly within 2 minutes.
-              </span>
+              {uploadedVisibility === 'private' ? (
+                <>
+                  <strong className="text-white block font-semibold">Private Album Published!</strong>
+                  <span className="text-[11px] text-zinc-300">
+                    Only you (the owner) can see this album on your profile, and others can only view it with the direct link and PIN.
+                  </span>
+                </>
+              ) : uploadedStatus === 'approved' ? (
+                <>
+                  <strong className="text-white block font-semibold">Album Published!</strong>
+                  <span className="text-[11px] text-zinc-300">
+                    Your album is now live on your profile and public feeds.
+                  </span>
+                </>
+              ) : (
+                <>
+                  <strong className="text-white block font-semibold">Album Published to Your Profile!</strong>
+                  <span className="text-[11px] text-zinc-300">
+                    Your album is now active in your profile and will appear publicly within 2 minutes.
+                  </span>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -1192,9 +1246,27 @@ function ProfileContent() {
                             <span className="text-white">{album.likeCount || 0}</span>
                           </div>
 
-                          <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md text-[10px] font-bold text-white border border-white/10">
-                            <Eye className="w-2.5 h-2.5 text-pink-400" />
-                            <span className="text-white">{album.viewCount || 0}</span>
+                          <div className="inline-flex items-center gap-1">
+                            {(album.isProtected || album.visibility !== 'public') && (
+                              <span
+                                className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-black/75 backdrop-blur-md border border-pink-400/40 text-pink-300"
+                                title="Private / PIN-locked album"
+                              >
+                                <Lock className="w-2.5 h-2.5" />
+                              </span>
+                            )}
+                            {(album.status === 'pending_review' || album.status === 'staging') && (
+                              <span
+                                className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-black/75 backdrop-blur-md border border-amber-400/40 text-amber-300"
+                                title={album.status === 'staging' ? 'Staging (2-min buffer)' : 'Pending moderation review'}
+                              >
+                                <Clock className="w-2.5 h-2.5" />
+                              </span>
+                            )}
+                            <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md text-[10px] font-bold text-white border border-white/10">
+                              <Eye className="w-2.5 h-2.5 text-pink-400" />
+                              <span className="text-white">{album.viewCount || 0}</span>
+                            </div>
                           </div>
                         </div>
 
@@ -1324,25 +1396,46 @@ function ProfileContent() {
                     return (
                       <div
                         key={msg.id}
-                        className={`flex flex-col ${isSelf ? 'items-end' : 'items-start'} space-y-1`}
+                        className={`flex ${isSelf ? 'justify-end' : 'justify-start'}`}
                       >
-                        <div className="flex items-center gap-2 text-[11px] text-zinc-400">
-                          <strong className="text-white font-bold">@{msg.senderUsername}</strong>
-                          {msg.senderRole !== 'user' && (
-                            <span className="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-300 font-black text-[9px] border border-sky-500/30">
-                              {msg.senderRole.toUpperCase()}
-                            </span>
-                          )}
-                          <span>{new Date(msg.createdAt).toLocaleTimeString()}</span>
-                        </div>
                         <div
-                          className={`max-w-xl p-3.5 rounded-2xl text-xs leading-relaxed ${
+                          className={`max-w-[85%] sm:max-w-xl px-3.5 py-2.5 rounded-2xl text-xs space-y-1.5 shadow-sm ${
                             isSelf
-                              ? 'bg-violet-600 text-white rounded-br-none'
-                              : 'bg-zinc-900 border border-zinc-800 text-zinc-200 rounded-bl-none'
+                              ? 'bg-violet-600/95 text-white rounded-br-sm border border-violet-400/30'
+                              : 'bg-zinc-900/95 border border-zinc-800 text-zinc-200 rounded-bl-sm'
                           }`}
                         >
-                          <LinkifiedText text={msg.message} />
+                          <div className="flex items-center justify-between gap-3 text-[11px]">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <strong className="font-bold text-white truncate">
+                                @{msg.senderUsername}
+                              </strong>
+                              {msg.senderRole !== 'user' && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
+                                    isSelf
+                                      ? 'bg-white/15 text-white border-white/25'
+                                      : 'bg-sky-500/20 text-sky-300 border-sky-500/30'
+                                  }`}
+                                >
+                                  {msg.senderRole}
+                                </span>
+                              )}
+                            </div>
+                            <span className={`text-[10px] shrink-0 ${isSelf ? 'text-white/75' : 'text-zinc-500'}`}>
+                              {new Date(msg.createdAt).toLocaleTimeString()}
+                            </span>
+                          </div>
+                          <p className="leading-relaxed whitespace-pre-wrap break-words">
+                            <LinkifiedText
+                              text={msg.message}
+                              linkClassName={
+                                isSelf
+                                  ? 'text-white font-semibold underline underline-offset-2 hover:text-pink-200 break-all'
+                                  : 'text-sky-300 hover:text-sky-200 font-semibold underline underline-offset-2 break-all'
+                              }
+                            />
+                          </p>
                         </div>
                       </div>
                     );

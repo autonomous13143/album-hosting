@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
-import { albums, users, mediaAssets, reports } from '@/db/schema';
+import { albums, users, mediaAssets, reports, moderationLogs } from '@/db/schema';
+import crypto from 'crypto';
 import { eq, desc, isNotNull, inArray, and, ne, or, count, sql } from 'drizzle-orm';
 import { getCurrentUser, isAdmin } from '@/lib/auth';
 import { collectAlbumFiles, removeFiles } from '@/lib/purge';
@@ -228,10 +229,20 @@ export async function POST(request: Request) {
 
     switch (action) {
       case 'restore': {
+        const now = new Date();
         await db
           .update(albums)
-          .set({ deletedAt: null, deletedBy: null, autoDeleteAt: null, updatedAt: new Date() })
+          .set({ deletedAt: null, deletedBy: null, autoDeleteAt: null, updatedAt: now })
           .where(eq(albums.id, albumId));
+        await db.insert(moderationLogs).values({
+          id: crypto.randomUUID(),
+          entityId: albumId,
+          entityType: 'album',
+          moderatorId: user.userId,
+          action: 'restore',
+          reason: 'Restored from Recycle Bin by Administrator.',
+          createdAt: now,
+        });
         invalidateCachePrefix('albums:');
         invalidateCachePrefix('reels:');
         invalidateCachePrefix('uploads-acl:');
@@ -241,10 +252,20 @@ export async function POST(request: Request) {
       }
 
       case 'softDelete': {
+        const now = new Date();
         await db
           .update(albums)
-          .set({ deletedAt: new Date(), deletedBy: user.userId, updatedAt: new Date() })
+          .set({ deletedAt: now, deletedBy: user.userId, updatedAt: now })
           .where(eq(albums.id, albumId));
+        await db.insert(moderationLogs).values({
+          id: crypto.randomUUID(),
+          entityId: albumId,
+          entityType: 'album',
+          moderatorId: user.userId,
+          action: 'delete',
+          reason: 'Moved to Recycle Bin by Administrator.',
+          createdAt: now,
+        });
         invalidateCachePrefix('albums:');
         invalidateCachePrefix('reels:');
         invalidateCachePrefix('uploads-acl:');
@@ -256,6 +277,15 @@ export async function POST(request: Request) {
       case 'permanentDelete': {
         const files = await collectAlbumFiles(albumId);
         await db.delete(albums).where(eq(albums.id, albumId));
+        await db.insert(moderationLogs).values({
+          id: crypto.randomUUID(),
+          entityId: albumId,
+          entityType: 'album',
+          moderatorId: user.userId,
+          action: 'delete',
+          reason: 'Permanently deleted by Administrator.',
+          createdAt: new Date(),
+        });
         await removeFiles(files);
         invalidateCachePrefix('albums:');
         invalidateCachePrefix('reels:');

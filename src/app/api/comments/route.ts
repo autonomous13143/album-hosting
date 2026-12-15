@@ -28,7 +28,7 @@ async function canAccessAlbumComments(album: {
     return false;
   }
   if (album.pinHash) {
-    const unlocked = isOwner || canBypassPrivatePin(viewer) || (await hasAlbumAccessCookie(album.id));
+    const unlocked = canBypassPrivatePin(viewer) || (await hasAlbumAccessCookie(album.id));
     if (!unlocked) return false;
   }
   if (album.status === 'draft' || album.status === 'staging' || album.status === 'pending_review' || album.status === 'rejected') {

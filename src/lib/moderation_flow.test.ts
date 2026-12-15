@@ -255,9 +255,9 @@ describe('Moderation & RBAC Lifecycle Workflow', () => {
     expect(modMap.get(mediaIdA)).toBe(modUser.userId);
     expect(modMap.get(mediaIdB)).toBe(modUser.userId);
 
-    // Restricting moderator, owner, and admin can see; other moderators & regular users cannot
+    // Only restricting moderator and admin can see; owners, other moderators & regular users cannot
     expect(canViewRestrictedAlbum(modUser, regularUser.userId, modMap.get(mediaIdA))).toBe(true);
-    expect(canViewRestrictedAlbum(regularUser, regularUser.userId, modMap.get(mediaIdA))).toBe(true);
+    expect(canViewRestrictedAlbum(regularUser, regularUser.userId, modMap.get(mediaIdA))).toBe(false);
     expect(canViewRestrictedAlbum(adminUser, regularUser.userId, modMap.get(mediaIdA))).toBe(true);
     expect(canViewRestrictedAlbum(otherMod, regularUser.userId, modMap.get(mediaIdA))).toBe(false);
     expect(canViewRestrictedAlbum(otherUser, regularUser.userId, modMap.get(mediaIdA))).toBe(false);

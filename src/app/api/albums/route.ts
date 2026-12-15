@@ -459,6 +459,13 @@ export async function POST(request: Request) {
     if (visibility !== 'public' && visibility !== 'private') {
       return NextResponse.json({ error: 'Album visibility is invalid.' }, { status: 400 });
     }
+    const hasPinInput = typeof pin === 'string' && pin.trim().length > 0;
+    if (!user && (visibility === 'private' || hasPinInput)) {
+      return NextResponse.json(
+        { error: 'Private PIN-protected albums require a registered account. Please sign in to upload private albums.' },
+        { status: 403 }
+      );
+    }
     if (description !== undefined && (typeof description !== 'string' || description.length > 2000)) {
       return NextResponse.json({ error: 'Album description must be 2,000 characters or fewer.' }, { status: 400 });
     }
@@ -526,7 +533,7 @@ export async function POST(request: Request) {
       assignedUserId = user.userId;
       isAnonymous = 0;
 
-      if (user.role === 'admin' || user.role === 'moderator') {
+      if (user.role === 'admin' || user.role === 'moderator' || visibility === 'private' || hasPinInput) {
         albumStatus = 'approved';
         stagingReleaseAt = null;
       } else {
@@ -664,12 +671,15 @@ export async function POST(request: Request) {
       success: true,
       albumId,
       slug: cleanSlug,
+      visibility: finalVisibility,
       status: albumStatus,
       stagingReleaseAt,
       claimToken: guestSessionToken,
       message:
         isAnonymous === 1
           ? 'Album submitted to moderator review queue. Save your Claim Token to link it if you register!'
+          : finalVisibility === 'unlisted'
+          ? 'Private album published! Only you (the owner) and users with the direct link and PIN can view this album.'
           : albumStatus === 'staging'
           ? 'Album uploaded! It is visible in your profile immediately and will become public in 2 minutes.'
           : 'Album published successfully.',
