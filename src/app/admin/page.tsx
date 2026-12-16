@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { useAppDialog } from '@/components/AppDialogProvider';
 import AdminSupportInbox from '@/components/admin/AdminSupportInbox';
+import AdminPruningPanel from '@/components/admin/AdminPruningPanel';
 
 interface AdminAlbum {
   id: string;
@@ -1931,6 +1932,9 @@ export default function AdminDashboardPage() {
                 </div>
               </div>
             </div>
+
+            {/* Granular Reports & Messages Pruning */}
+            <AdminPruningPanel onPruned={fetchTelemetry} />
           </section>
         )}
 
