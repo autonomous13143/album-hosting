@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { chatMessages } from '@/db/schema';
 import { eq, desc } from 'drizzle-orm';
-import { getCurrentUser, canModerate } from '@/lib/auth';
+import { getCurrentUser, canModerate, isAdmin } from '@/lib/auth';
 import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import crypto from 'crypto';
 
@@ -12,12 +12,22 @@ export async function GET(request: Request) {
     const user = await getCurrentUser();
     const { searchParams } = new URL(request.url);
     const channel = searchParams.get('channel') || 'community';
+    if (channel !== 'community' && channel !== 'mod_staff' && channel !== 'support') {
+      return NextResponse.json({ error: 'Invalid chat channel.' }, { status: 400 });
+    }
 
-    // Channel access check: mod_staff is strictly for staff
+    // Channel access check: mod_staff is strictly for staff, support is strictly for admins
     if (channel === 'mod_staff') {
       if (!user || !canModerate(user)) {
         return NextResponse.json(
           { error: 'Staff coordination intercom is restricted to moderators and administrators.' },
+          { status: 403 }
+        );
+      }
+    } else if (channel === 'support') {
+      if (!user || !isAdmin(user)) {
+        return NextResponse.json(
+          { error: 'Support inbox is restricted to administrators.' },
           { status: 403 }
         );
       }
@@ -68,6 +78,15 @@ export async function POST(request: Request) {
     }
 
     // Channel permission enforcement
+    if (channel !== 'community' && channel !== 'mod_staff' && channel !== 'support') {
+      return NextResponse.json({ error: 'Invalid chat channel.' }, { status: 400 });
+    }
+    if (channel === 'support') {
+      return NextResponse.json(
+        { error: 'Use the contact form to reach support.' },
+        { status: 403 }
+      );
+    }
     if (channel === 'mod_staff') {
       if (!user || !canModerate(user)) {
         return NextResponse.json(

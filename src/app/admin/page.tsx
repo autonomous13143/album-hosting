@@ -25,8 +25,10 @@ import {
   FolderArchive,
   ExternalLink,
   Megaphone,
+  Inbox,
 } from 'lucide-react';
 import { useAppDialog } from '@/components/AppDialogProvider';
+import AdminSupportInbox from '@/components/admin/AdminSupportInbox';
 
 interface AdminAlbum {
   id: string;
@@ -117,7 +119,9 @@ export default function AdminDashboardPage() {
   const [currentUser, setCurrentUser] = useState<AdminSession | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
 
-  const [activeTab, setActiveTab] = useState<'users' | 'albums' | 'recycle_bin' | 'broadcast' | 'fingerprints' | 'system'>('users');
+  const [activeTab, setActiveTab] = useState<
+    'users' | 'albums' | 'recycle_bin' | 'support' | 'fingerprints' | 'broadcast' | 'system'
+  >('users');
   const [fingerprintsList, setFingerprintsList] = useState<Array<{
     id: string;
     sha256: string | null;
@@ -600,7 +604,7 @@ export default function AdminDashboardPage() {
         {/* Telemetry Summary Cards */}
         {telemetry && (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 hover:border-zinc-700 transition-colors space-y-1">
               <div className="flex items-center justify-between text-zinc-400 text-xs">
                 <span>Storage Occupied</span>
                 <HardDrive className="w-4 h-4 text-pink-400" />
@@ -611,7 +615,7 @@ export default function AdminDashboardPage() {
               </span>
             </div>
 
-            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 hover:border-zinc-700 transition-colors space-y-1">
               <div className="flex items-center justify-between text-zinc-400 text-xs">
                 <span>Total Users</span>
                 <Users className="w-4 h-4 text-violet-400" />
@@ -620,7 +624,7 @@ export default function AdminDashboardPage() {
               <span className="text-[10px] text-zinc-500 font-mono">{telemetry.database.engine}</span>
             </div>
 
-            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 hover:border-zinc-700 transition-colors space-y-1">
               <div className="flex items-center justify-between text-zinc-400 text-xs">
                 <span>Published Albums</span>
                 <Layers className="w-4 h-4 text-emerald-400" />
@@ -629,7 +633,7 @@ export default function AdminDashboardPage() {
               <span className="text-[10px] text-zinc-500 font-mono">{telemetry.database.totalMediaFiles} Media Files</span>
             </div>
 
-            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 hover:border-zinc-700 transition-colors space-y-1">
               <div className="flex items-center justify-between text-zinc-400 text-xs">
                 <span>DMCA Notices</span>
                 <FileText className="w-4 h-4 text-amber-400" />
@@ -638,7 +642,7 @@ export default function AdminDashboardPage() {
               <span className="text-[10px] text-zinc-500 font-mono">{telemetry.database.totalReports} Reports</span>
             </div>
 
-            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 hover:border-zinc-700 transition-colors space-y-1">
               <div className="flex items-center justify-between text-zinc-400 text-xs">
                 <span>Engine &amp; Memory</span>
                 <Activity className="w-4 h-4 text-sky-400" />
@@ -651,83 +655,129 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* Tab Navigation */}
-        <div className="flex items-center gap-2 border-b border-zinc-800 pb-2 overflow-x-auto whitespace-nowrap">
-          <button
-            onClick={() => setActiveTab('users')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'users'
-                ? 'bg-violet-600 text-white shadow-md shadow-violet-600/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            <span>Users ({usersList.length})</span>
-          </button>
+        {/* Categorized Sticky Glass Tab Navigation */}
+        {(() => {
+          const navGroups: Array<{
+            group: string;
+            items: Array<{
+              id: typeof activeTab;
+              label: string;
+              icon: React.ReactNode;
+              count?: number;
+              onSelect?: () => void;
+            }>;
+          }> = [
+            {
+              group: 'People',
+              items: [
+                {
+                  id: 'users',
+                  label: 'Users',
+                  icon: <Users className="w-3.5 h-3.5" />,
+                  count: usersList.length,
+                },
+              ],
+            },
+            {
+              group: 'Content',
+              items: [
+                {
+                  id: 'albums',
+                  label: 'Albums',
+                  icon: <FolderArchive className="w-3.5 h-3.5" />,
+                  count: adminAlbums.length,
+                },
+                {
+                  id: 'recycle_bin',
+                  label: 'Recycle Bin',
+                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                  count: recycleBinAlbums.length + recycleBinReports.length,
+                },
+              ],
+            },
+            {
+              group: 'Trust & Safety',
+              items: [
+                {
+                  id: 'support',
+                  label: 'Support Inbox',
+                  icon: <Inbox className="w-3.5 h-3.5" />,
+                },
+                {
+                  id: 'fingerprints',
+                  label: '90d Hashes',
+                  icon: <ShieldAlert className="w-3.5 h-3.5" />,
+                  onSelect: () => void fetchFingerprints(),
+                },
+              ],
+            },
+            {
+              group: 'Platform',
+              items: [
+                {
+                  id: 'broadcast',
+                  label: 'Broadcast',
+                  icon: <Megaphone className="w-3.5 h-3.5" />,
+                },
+                {
+                  id: 'system',
+                  label: 'System',
+                  icon: <Database className="w-3.5 h-3.5" />,
+                },
+              ],
+            },
+          ];
 
-          <button
-            onClick={() => setActiveTab('albums')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'albums'
-                ? 'bg-violet-600 text-white shadow-md shadow-violet-600/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <FolderArchive className="w-4 h-4" />
-            <span>Albums ({adminAlbums.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('recycle_bin')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'recycle_bin'
-                ? 'bg-pink-600 text-white shadow-md shadow-pink-600/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Trash2 className="w-4 h-4" />
-            <span>Recycle Bin ({recycleBinAlbums.length + recycleBinReports.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('broadcast')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'broadcast'
-                ? 'bg-[#ec4899] text-white shadow-md shadow-pink-600/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Megaphone className="w-4 h-4" />
-            <span>Broadcast</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setActiveTab('fingerprints');
-              void fetchFingerprints();
-            }}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'fingerprints'
-                ? 'bg-pink-600 text-white shadow-md shadow-pink-600/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <ShieldAlert className="w-4 h-4" />
-            <span>90d Hashes</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('system')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'system'
-                ? 'bg-violet-600 text-white shadow-md shadow-violet-600/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Database className="w-4 h-4" />
-            <span>System</span>
-          </button>
-        </div>
+          return (
+            <nav
+              aria-label="Admin sections"
+              className="sticky top-[52px] z-30 bg-[#08090d]/90 backdrop-blur-md border border-zinc-800 rounded-2xl p-1.5 overflow-x-auto whitespace-nowrap"
+            >
+              <div className="flex items-center gap-1.5 min-w-max">
+                {navGroups.map((grp, groupIdx) => (
+                  <React.Fragment key={grp.group}>
+                    {groupIdx > 0 && <div className="h-6 w-px bg-zinc-800 mx-0.5 shrink-0" />}
+                    <div className="flex items-center gap-1 px-1">
+                      <span className="hidden sm:inline-block text-[9px] font-bold uppercase tracking-widest text-zinc-500 mr-1 select-none">
+                        {grp.group}
+                      </span>
+                      {grp.items.map((item) => {
+                        const isActive = activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setActiveTab(item.id);
+                              item.onSelect?.();
+                            }}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                              isActive
+                                ? 'bg-[#ec4899] text-white shadow-md shadow-pink-600/30'
+                                : 'text-zinc-400 hover:text-white hover:bg-zinc-900'
+                            }`}
+                          >
+                            {item.icon}
+                            <span>{item.label}</span>
+                            {typeof item.count === 'number' && (
+                              <span
+                                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                                  isActive ? 'bg-black/25 text-white' : 'bg-zinc-900 text-zinc-400'
+                                }`}
+                              >
+                                {item.count}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </React.Fragment>
+                ))}
+              </div>
+            </nav>
+          );
+        })()}
 
         {/* TAB 1: User Management */}
         {activeTab === 'users' && (
@@ -1327,6 +1377,9 @@ export default function AdminDashboardPage() {
             )}
           </section>
         )}
+
+        {/* TAB 3B: Admin Support Inbox (Contact Form Submissions) */}
+        {activeTab === 'support' && <AdminSupportInbox />}
 
         {/* TAB 4: Site-Wide Broadcast */}
         {activeTab === 'broadcast' && (
