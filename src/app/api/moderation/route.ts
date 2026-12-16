@@ -113,6 +113,41 @@ export async function GET(request: Request) {
         .where(inArray(mediaAssets.albumId, albumIds));
     }
 
+    const restrictedAlbumIds = albumList.filter((a) => a.status === 'restricted').map((a) => a.id);
+    const restrictionInfoMap = new Map<
+      string,
+      { reason: string | null; restrictedBy: string | null; restrictedAt: Date | null }
+    >();
+    if (restrictedAlbumIds.length > 0) {
+      const restrictionRows = await db
+        .select({
+          entityId: moderationLogs.entityId,
+          reason: moderationLogs.reason,
+          createdAt: moderationLogs.createdAt,
+          moderatorUsername: users.username,
+        })
+        .from(moderationLogs)
+        .leftJoin(users, eq(moderationLogs.moderatorId, users.id))
+        .where(
+          and(
+            eq(moderationLogs.entityType, 'album'),
+            eq(moderationLogs.action, 'restrict'),
+            inArray(moderationLogs.entityId, restrictedAlbumIds)
+          )
+        )
+        .orderBy(desc(moderationLogs.createdAt));
+
+      for (const row of restrictionRows) {
+        if (!restrictionInfoMap.has(row.entityId)) {
+          restrictionInfoMap.set(row.entityId, {
+            reason: row.reason ?? null,
+            restrictedBy: row.moderatorUsername ?? null,
+            restrictedAt: row.createdAt ?? null,
+          });
+        }
+      }
+    }
+
     const pendingAlbums = albumList.map((a) => {
       const media = allAlbumMedia.filter((m) => m.albumId === a.id);
       const totalSize = media.reduce((sum, m) => sum + (m.fileSize || 0), 0);
@@ -126,6 +161,7 @@ export async function GET(request: Request) {
           parsedTags = a.tags.split(',').map((t) => t.trim());
         }
       }
+      const restrictionMeta = a.status === 'restricted' ? restrictionInfoMap.get(a.id) : undefined;
 
       return {
         ...a,
@@ -135,6 +171,9 @@ export async function GET(request: Request) {
         picCount,
         vidCount,
         totalSizeMB: (totalSize / (1024 * 1024)).toFixed(1),
+        restrictionReason: restrictionMeta?.reason ?? null,
+        restrictedBy: restrictionMeta?.restrictedBy ?? null,
+        restrictedAt: restrictionMeta?.restrictedAt ?? null,
       };
     });
 
