@@ -187,7 +187,7 @@ export default function AlbumDetailClient({
         .catch(() => {});
     };
     ping();
-    const interval = setInterval(ping, 25_000);
+    const interval = setInterval(ping, 60_000);
     const onVisibility = () => {
       if (!document.hidden) ping();
     };

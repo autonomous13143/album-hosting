@@ -5,9 +5,9 @@ interface PresenceEntry {
   lastSeen: number;
 }
 
-const PRESENCE_TTL_MS = 60_000;
-const MAX_PRESENCE_SESSIONS = 20_000;
-const PRUNE_INTERVAL_MS = 10_000;
+const PRESENCE_TTL_MS = 120_000;
+const MAX_PRESENCE_SESSIONS = 30_000;
+const PRUNE_INTERVAL_MS = 15_000;
 const sessions = new Map<string, PresenceEntry>();
 let lastPruneAt = 0;
 

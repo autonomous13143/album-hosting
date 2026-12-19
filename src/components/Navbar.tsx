@@ -158,7 +158,7 @@ export default function Navbar() {
         .catch(() => {});
     };
     syncPresence();
-    const interval = setInterval(syncPresence, 25_000);
+    const interval = setInterval(syncPresence, 60_000);
     const onVisibility = () => {
       if (!document.hidden) syncPresence();
     };

@@ -3,6 +3,7 @@ import { albums, albumItems, posts, mediaAssets, users, dmcaTickets, moderationL
 import { and, desc, eq, gt, gte, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
 import { buildAlbumSegment, parseAlbumIdentifier } from './seo';
 import { getCached, setCached } from './cache';
+import { getRedis } from './redis';
 import type { AlbumCardData } from '@/components/AlbumCard';
 
 export interface ServerAlbumMedia {
@@ -397,13 +398,29 @@ export async function getPublicAlbumsForDiscovery(
 
 export async function getDiscoveryBootstrapData() {
   const cacheKey = 'albums:discovery-bootstrap';
-  const cached = getCached<{
+  type BootstrapPayload = {
     top24h: AlbumCardData[];
     topWeek: AlbumCardData[];
     newAlbums: AlbumCardData[];
     totalPages: number;
-  }>(cacheKey);
+  };
+  const cached = getCached<BootstrapPayload>(cacheKey);
   if (cached) return cached;
+
+  const redis = getRedis();
+  const redisKey = `cache:${cacheKey}`;
+  if (redis) {
+    try {
+      const raw = await redis.get(redisKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as BootstrapPayload;
+        setCached(cacheKey, parsed, 10_000);
+        return parsed;
+      }
+    } catch {
+      // Fall through to DB query if Redis transiently fails
+    }
+  }
 
   await ensureDbInitialized();
   const now = new Date();
@@ -426,8 +443,11 @@ export async function getDiscoveryBootstrapData() {
   ]);
   const totalCount = Number(countRow[0]?.cnt || 0);
   const totalPages = totalCount <= 24 ? 1 : 1 + Math.ceil((totalCount - 24) / 48);
-  const result = { top24h, topWeek, newAlbums, totalPages };
-  setCached(cacheKey, result, 20_000);
+  const result: BootstrapPayload = { top24h, topWeek, newAlbums, totalPages };
+  setCached(cacheKey, result, 10_000);
+  if (redis) {
+    void redis.set(redisKey, JSON.stringify(result), 'EX', 25).catch(() => {});
+  }
   return result;
 }
 
