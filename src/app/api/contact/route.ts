@@ -33,7 +33,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Message must be between 10 and 4000 characters.' }, { status: 400 });
     }
 
-    const formatted = `[CONTACT:${topic.toUpperCase()}] From: ${email} | Subject: ${subject}\n${message}`;
+    const safeSubject = subject.replace(/[\r\n|]+/g, ' ').trim();
+    const safeEmail = email.replace(/[\r\n|]+/g, '').trim();
+    const formatted = `[CONTACT:${topic.toUpperCase()}] From: ${safeEmail} | Subject: ${safeSubject}\n${message}`;
 
     await db.insert(chatMessages).values({
       id: crypto.randomUUID(),

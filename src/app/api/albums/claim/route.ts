@@ -4,9 +4,15 @@ import { albums, posts, albumItems, mediaAssets } from '@/db/schema';
 import { eq, and, inArray, isNull } from 'drizzle-orm';
 import { getCurrentUser, canModerate } from '@/lib/auth';
 import { invalidateCachePrefix } from '@/lib/cache';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 
 export async function POST(request: Request) {
   try {
+    const rateCheck = await checkRateLimitAsync(request, 'auth');
+    if (!rateCheck.success) {
+      return createRateLimitResponse(rateCheck);
+    }
+
     await ensureDbInitialized();
     const user = await getCurrentUser();
 
@@ -47,8 +53,8 @@ export async function POST(request: Request) {
     const now = new Date();
     const shouldAutoApprove = canModerate(user) && album.status === 'pending_review';
 
-    // Transfer ownership of album to the registered user
-    await db
+    // Transfer ownership of album atomically to prevent concurrent claim races
+    const claimedRows = await db
       .update(albums)
       .set({
         userId: user.userId,
@@ -57,7 +63,15 @@ export async function POST(request: Request) {
         ...(shouldAutoApprove ? { status: 'approved' as const } : {}),
         updatedAt: now,
       })
-      .where(eq(albums.id, album.id));
+      .where(and(eq(albums.id, album.id), eq(albums.guestSessionToken, cleanToken), eq(albums.isAnonymous, 1)))
+      .returning({ id: albums.id });
+
+    if (claimedRows.length === 0) {
+      return NextResponse.json(
+        { error: 'This album has already been claimed.' },
+        { status: 409 }
+      );
+    }
 
     await db
       .update(mediaAssets)

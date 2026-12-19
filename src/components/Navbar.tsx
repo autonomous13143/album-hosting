@@ -142,6 +142,7 @@ export default function Navbar() {
     }
     const isAlbumDetail = pathname?.startsWith('/albums/') && pathname.split('/').length === 3;
     const syncPresence = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const req = isAlbumDetail
         ? fetch('/api/presence')
         : fetch('/api/presence', {
@@ -158,7 +159,14 @@ export default function Navbar() {
     };
     syncPresence();
     const interval = setInterval(syncPresence, 25_000);
-    return () => clearInterval(interval);
+    const onVisibility = () => {
+      if (!document.hidden) syncPresence();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [pathname]);
 
   const isStaff = currentUser?.role === 'moderator' || currentUser?.role === 'admin';

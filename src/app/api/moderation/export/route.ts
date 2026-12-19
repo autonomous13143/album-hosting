@@ -42,8 +42,12 @@ export async function GET() {
 
     const escapeCsv = (val: unknown) => {
       if (val === null || val === undefined) return '""';
-      const str = String(val).replace(/"/g, '""');
-      return `"${str}"`;
+      let str = String(val);
+      // Defend against CSV formula injection (CWE-1236) in Excel / Sheets
+      if (/^[=+\-@\t\r]/.test(str)) {
+        str = `'${str}`;
+      }
+      return `"${str.replace(/"/g, '""')}"`;
     };
 
     const csvRows = [headers.join(',')];

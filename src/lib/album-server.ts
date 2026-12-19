@@ -2,6 +2,7 @@ import { db, ensureDbInitialized } from '@/db';
 import { albums, albumItems, posts, mediaAssets, users, dmcaTickets, moderationLogs } from '@/db/schema';
 import { and, desc, eq, gt, gte, inArray, isNull, like, ne, or, sql } from 'drizzle-orm';
 import { buildAlbumSegment, parseAlbumIdentifier } from './seo';
+import { getCached, setCached } from './cache';
 import type { AlbumCardData } from '@/components/AlbumCard';
 
 export interface ServerAlbumMedia {
@@ -395,6 +396,15 @@ export async function getPublicAlbumsForDiscovery(
 }
 
 export async function getDiscoveryBootstrapData() {
+  const cacheKey = 'albums:discovery-bootstrap';
+  const cached = getCached<{
+    top24h: AlbumCardData[];
+    topWeek: AlbumCardData[];
+    newAlbums: AlbumCardData[];
+    totalPages: number;
+  }>(cacheKey);
+  if (cached) return cached;
+
   await ensureDbInitialized();
   const now = new Date();
   const [top24h, topWeek, newAlbums, countRow] = await Promise.all([
@@ -416,7 +426,9 @@ export async function getDiscoveryBootstrapData() {
   ]);
   const totalCount = Number(countRow[0]?.cnt || 0);
   const totalPages = totalCount <= 24 ? 1 : 1 + Math.ceil((totalCount - 24) / 48);
-  return { top24h, topWeek, newAlbums, totalPages };
+  const result = { top24h, topWeek, newAlbums, totalPages };
+  setCached(cacheKey, result, 20_000);
+  return result;
 }
 
 export async function getPublicAlbumsForSitemap(limit = 5000) {

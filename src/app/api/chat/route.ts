@@ -8,6 +8,11 @@ import crypto from 'crypto';
 
 export async function GET(request: Request) {
   try {
+    const rateCheck = await checkRateLimitAsync(request, 'api');
+    if (!rateCheck.success) {
+      return createRateLimitResponse(rateCheck);
+    }
+
     await ensureDbInitialized();
     const user = await getCurrentUser();
     const { searchParams } = new URL(request.url);
@@ -69,7 +74,7 @@ export async function POST(request: Request) {
     const body = await request.json();
     const { channel = 'community', message, guestName } = body;
 
-    if (!message || !message.trim()) {
+    if (typeof message !== 'string' || !message.trim()) {
       return NextResponse.json({ error: 'Message cannot be empty.' }, { status: 400 });
     }
 
@@ -99,7 +104,7 @@ export async function POST(request: Request) {
     // Auto-URL & spam link detection for non-staff users
     const isStaff = Boolean(user && canModerate(user));
     if (!isStaff) {
-      const spamLinkRegex = /(https?:\/\/|t\.me\/|telegram\.me\/|wa\.me\/|bit\.ly\/)/i;
+      const spamLinkRegex = /(https?:\/\/|www\.|t\.me\/|telegram\.me\/|wa\.me\/|bit\.ly\/|discord\.gg\/|tinyurl\.com\/)/i;
       if (spamLinkRegex.test(message)) {
         return NextResponse.json(
           { error: 'External URLs and promotional links are blocked in chat.' },
@@ -110,7 +115,7 @@ export async function POST(request: Request) {
 
     const senderUsername = user
       ? user.username
-      : (guestName && guestName.trim() ? guestName.trim().slice(0, 25) : 'AnonymousGuest');
+      : (typeof guestName === 'string' && guestName.trim() ? guestName.trim().slice(0, 25) : 'AnonymousGuest');
     const senderRole = user ? user.role : 'user';
 
     const newId = crypto.randomUUID();

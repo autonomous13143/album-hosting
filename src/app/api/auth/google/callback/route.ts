@@ -5,11 +5,17 @@ import { db, ensureDbInitialized } from '@/db';
 import { users } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { COOKIE_NAME, createSessionToken, getClientIp, hashPassword, shouldUseSecureCookie } from '@/lib/auth';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { getRequestOrigin } from '@/lib/seo';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
+  const rateCheck = await checkRateLimitAsync(request, 'auth');
+  if (!rateCheck.success) {
+    return createRateLimitResponse(rateCheck);
+  }
+
   const origin = getRequestOrigin(request.headers);
   const { searchParams } = new URL(request.url);
   const code = searchParams.get('code');
@@ -28,7 +34,9 @@ export async function GET(request: Request) {
 
   const cookieStore = await cookies();
   const expectedState = cookieStore.get('google_oauth_state')?.value;
-  if (!expectedState || expectedState !== state) {
+  const stateBuf = Buffer.from(state, 'utf8');
+  const expectedBuf = Buffer.from(expectedState || '', 'utf8');
+  if (!expectedState || stateBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(stateBuf, expectedBuf)) {
     return NextResponse.redirect(`${origin}/profile?auth_error=google_state_mismatch`);
   }
 
@@ -81,6 +89,9 @@ export async function GET(request: Request) {
 
     let userRecord = existing[0];
     if (userRecord) {
+      if (userRecord.role === 'anonymous') {
+        return NextResponse.redirect(`${origin}/profile?auth_error=account_inactive`);
+      }
       if (userRecord.status === 'banned' && (!userRecord.banExpiresAt || userRecord.banExpiresAt > now)) {
         return NextResponse.redirect(`${origin}/profile?auth_error=account_banned`);
       }

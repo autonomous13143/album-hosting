@@ -11,17 +11,23 @@ export default function CaptureGuard() {
   useEffect(() => {
     let active = true;
     const loadSettings = () => {
-      fetchJsonCached<{ blockCapture?: boolean }>('/api/settings', 20_000)
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchJsonCached<{ blockCapture?: boolean }>('/api/settings', 60_000)
         .then((d) => {
           if (active) setEnabled(Boolean(d.blockCapture));
         })
         .catch(() => {});
     };
     loadSettings();
-    const interval = setInterval(loadSettings, 30_000);
+    const interval = setInterval(loadSettings, 120_000);
+    const onVisibility = () => {
+      if (!document.hidden) loadSettings();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       active = false;
       clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 

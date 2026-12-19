@@ -6,6 +6,7 @@ import { getCurrentUser, isAdmin } from '@/lib/auth';
 import { UPLOAD_DIR } from '@/lib/storage';
 import { isRedisEnabled } from '@/lib/redis';
 import { isR2Enabled } from '@/lib/r2';
+import { getCached, setCached, invalidateCachePrefix } from '@/lib/cache';
 import fs from 'fs';
 import path from 'path';
 
@@ -63,28 +64,33 @@ export async function GET() {
       }
     }
 
-    // Storage calculations (batched parallel stat to avoid slow sequential I/O)
-    let totalUploadBytes = 0;
-    let totalUploadFiles = 0;
-    try {
-      if (fs.existsSync(UPLOAD_DIR)) {
-        const entries = await fs.promises.readdir(UPLOAD_DIR, { withFileTypes: true });
-        const fileNames = entries.filter((e) => e.isFile()).map((e) => e.name);
-        totalUploadFiles = fileNames.length;
-        const BATCH = 100;
-        for (let i = 0; i < fileNames.length; i += BATCH) {
-          const stats = await Promise.all(
-            fileNames.slice(i, i + BATCH).map((name) =>
-              fs.promises.stat(path.join(UPLOAD_DIR, name)).catch(() => null)
-            )
-          );
-          for (const st of stats) {
-            if (st) totalUploadBytes += st.size;
+    // Storage calculations (cached 2 min to avoid scanning thousands of files on every admin load)
+    const storageCacheKey = 'admin:system:upload-storage';
+    const cachedStorage = getCached<{ totalUploadBytes: number; totalUploadFiles: number }>(storageCacheKey);
+    let totalUploadBytes = cachedStorage?.totalUploadBytes ?? 0;
+    let totalUploadFiles = cachedStorage?.totalUploadFiles ?? 0;
+    if (!cachedStorage) {
+      try {
+        if (fs.existsSync(UPLOAD_DIR)) {
+          const entries = await fs.promises.readdir(UPLOAD_DIR, { withFileTypes: true });
+          const fileNames = entries.filter((e) => e.isFile()).map((e) => e.name);
+          totalUploadFiles = fileNames.length;
+          const BATCH = 100;
+          for (let i = 0; i < fileNames.length; i += BATCH) {
+            const stats = await Promise.all(
+              fileNames.slice(i, i + BATCH).map((name) =>
+                fs.promises.stat(path.join(UPLOAD_DIR, name)).catch(() => null)
+              )
+            );
+            for (const st of stats) {
+              if (st) totalUploadBytes += st.size;
+            }
           }
+          setCached(storageCacheKey, { totalUploadBytes, totalUploadFiles }, 120_000);
         }
+      } catch (e) {
+        console.error('Storage scan error:', e);
       }
-    } catch (e) {
-      console.error('Storage scan error:', e);
     }
 
     const formatBytes = (bytes: number): string => {
@@ -156,6 +162,7 @@ export async function POST(request: Request) {
             lt(users.lastActiveAt, thirtyDaysAgo)
           )
         );
+      invalidateCachePrefix('user-session:');
 
       return NextResponse.json({
         success: true,

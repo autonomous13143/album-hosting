@@ -222,6 +222,9 @@ export async function ensureAnonymousUserExists() {
  * Seeds default demo accounts if missing or resets them to known credentials.
  */
 export async function seedInitialUsers() {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('seedInitialUsers() is disabled in production.');
+  }
   await ensureDbInitialized();
   await ensureAnonymousUserExists();
 

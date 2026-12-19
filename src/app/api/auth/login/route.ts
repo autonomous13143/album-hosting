@@ -34,6 +34,8 @@ export async function POST(request: Request) {
       .limit(1);
 
     if (foundUsers.length === 0) {
+      // Constant-ish work when user doesn't exist to reduce timing enumeration
+      await verifyPassword(password, '$2b$10$CwTycUXWue0Thq9StjUM0uJ8lK1o1nK2nN3o4p5q6r7s8t9u0v1w2');
       return NextResponse.json({ error: 'Invalid credentials.' }, { status: 401 });
     }
 

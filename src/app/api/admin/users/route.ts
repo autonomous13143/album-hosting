@@ -246,7 +246,11 @@ export async function POST(request: Request) {
           userUpdates.username = clean;
         }
         if (typeof email === 'string' && email.trim()) {
-          userUpdates.email = email.trim().toLowerCase();
+          const cleanEmail = email.trim().toLowerCase();
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || cleanEmail.length > 254) {
+            return NextResponse.json({ error: 'Please enter a valid email address.' }, { status: 400 });
+          }
+          userUpdates.email = cleanEmail;
         }
         if (displayName !== undefined) {
           userUpdates.displayName = typeof displayName === 'string' ? displayName.trim().slice(0, 60) || null : null;
@@ -266,12 +270,12 @@ export async function POST(request: Request) {
           userUpdates.role = role;
           userUpdates.isModHighlighted = role === 'moderator' || role === 'admin' ? 1 : 0;
         }
-        if (typeof newPassword === 'string' && newPassword.trim().length > 0) {
-          if (newPassword.trim().length < 6) {
-            return NextResponse.json({ error: 'New password must be at least 6 characters.' }, { status: 400 });
+        if (typeof newPassword === 'string' && newPassword.length > 0) {
+          if (newPassword.length < 8) {
+            return NextResponse.json({ error: 'New password must be at least 8 characters.' }, { status: 400 });
           }
           const { hashPassword } = await import('@/lib/auth');
-          userUpdates.passwordHash = await hashPassword(newPassword.trim());
+          userUpdates.passwordHash = await hashPassword(newPassword);
         }
 
         if (Object.keys(userUpdates).length === 0) {

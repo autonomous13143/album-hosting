@@ -39,7 +39,8 @@ import AlbumCard, { AlbumCardData } from '@/components/AlbumCard';
 import { MentionText } from '@/components/MentionText';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import LinkifiedText from '@/components/LinkifiedText';
-import LightboxPreview from '@/components/LightboxPreview';
+import dynamic from 'next/dynamic';
+const LightboxPreview = dynamic(() => import('@/components/LightboxPreview'), { ssr: false });
 import NotFoundWithFreshAlbums from '@/components/NotFoundWithFreshAlbums';
 import AdSlot from '@/components/AdSlot';
 import { useAppDialog } from '@/components/AppDialogProvider';
@@ -173,6 +174,7 @@ export default function AlbumDetailClient({
       if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('site_presence_id', sid);
     }
     const ping = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       fetch('/api/presence', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -186,7 +188,14 @@ export default function AlbumDetailClient({
     };
     ping();
     const interval = setInterval(ping, 25_000);
-    return () => clearInterval(interval);
+    const onVisibility = () => {
+      if (!document.hidden) ping();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [id]);
   const [loading, setLoading] = useState(!initialAlbum);
   const [error, setError] = useState<string | null>(null);

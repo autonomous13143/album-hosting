@@ -260,9 +260,17 @@ function ProfileContent() {
   useEffect(() => {
     if (activeTab !== 'chat') return;
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       fetchCommunityChat();
     }, 6000);
-    return () => clearInterval(interval);
+    const onVisibility = () => {
+      if (!document.hidden) fetchCommunityChat();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [activeTab, fetchCommunityChat]);
 
   useEffect(() => {
