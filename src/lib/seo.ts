@@ -49,14 +49,32 @@ export function getRequestOrigin(headerList?: Pick<Headers, 'get'> | null): stri
   const configured = getConfiguredSiteUrl();
   if (configured) return configured;
 
+  const allowedHosts = (process.env.ALLOWED_HOSTS || '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+
   if (headerList) {
-    const forwardedHost = headerList.get('x-forwarded-host')?.split(',')[0]?.trim();
-    const host = forwardedHost || headerList.get('host')?.split(',')[0]?.trim();
-    if (host) {
-      const forwardedProto = headerList.get('x-forwarded-proto')?.split(',')[0]?.trim();
-      const isLocal = host.startsWith('localhost') || host.startsWith('127.0.0.1');
-      const proto = forwardedProto || (isLocal ? 'http' : 'https');
-      return `${proto}://${host}`;
+    const rawForwardedHost = headerList.get('x-forwarded-host')?.split(',')[0]?.trim();
+    const rawHost = headerList.get('host')?.split(',')[0]?.trim();
+    const candidate = rawForwardedHost || rawHost;
+    // Strict host[:port] validation to prevent host-header injection / open redirects
+    if (candidate && /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(candidate)) {
+      const lower = candidate.toLowerCase();
+      const hostname = lower.replace(/:\d+$/, '');
+      const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
+      const isProd = process.env.NODE_ENV === 'production';
+      if (!isProd || isLocal || allowedHosts.includes(lower) || allowedHosts.includes(hostname)) {
+        const forwardedProto = headerList.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+        const proto = isProd
+          ? 'https'
+          : forwardedProto === 'https' || forwardedProto === 'http'
+          ? forwardedProto
+          : isLocal
+          ? 'http'
+          : 'https';
+        return `${proto}://${lower}`;
+      }
     }
   }
 

@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import crypto from 'crypto';
-import path from 'path';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db, ensureDbInitialized } from '@/db';
 import { mediaAssets } from '@/db/schema';
@@ -11,6 +10,18 @@ import { getSiteSettings } from '@/lib/site-settings';
 import { getActiveChunkStagingStats, MAX_ANONYMOUS_ALBUM_SIZE, validateFile } from '@/lib/storage';
 import { createPresignedUploadUrl, isR2Enabled } from '@/lib/r2';
 import { buildBlockedWarningMessage, checkSha256Blocked, recordUploadStrike } from '@/lib/fingerprint';
+
+const PRESIGN_EXT_BY_MIME: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/avif': '.avif',
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+  'video/x-matroska': '.mkv',
+};
 
 const UPLOAD_SESSION_COOKIE = 'media_upload_session';
 
@@ -29,7 +40,6 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-    const fileName = typeof body.fileName === 'string' ? path.basename(body.fileName).slice(0, 200) : 'upload.bin';
     const mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim() : '';
     const fileSize = Number(body.fileSize || 0);
     const sha256 = typeof body.sha256 === 'string' ? body.sha256.trim().toLowerCase() : '';
@@ -91,7 +101,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ mode: 'direct' });
     }
 
-    const ext = path.extname(fileName).toLowerCase() || (validation.mediaType === 'video' ? '.mp4' : '.jpg');
+    const ext = PRESIGN_EXT_BY_MIME[mimeType];
+    if (!ext) {
+      return NextResponse.json({ error: 'Unsupported MIME type for direct upload.' }, { status: 400 });
+    }
     const objectKey = `media/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}${ext}`;
     const presigned = await createPresignedUploadUrl(objectKey, mimeType, fileSize);
 

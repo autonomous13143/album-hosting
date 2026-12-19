@@ -322,7 +322,7 @@ export async function POST(request: Request) {
       const { ticketId, token, status: rawStatus, resolutionReason, restrictAlbum, blockFingerprints = true } = body;
       const normalizedStatus = getNormalizedDmcaStatus(rawStatus);
 
-      if (!resolutionReason || !resolutionReason.trim()) {
+      if (typeof resolutionReason !== 'string' || !resolutionReason.trim()) {
         return NextResponse.json(
           { error: 'A resolution or closing reason is required for status updates.' },
           { status: 400 }

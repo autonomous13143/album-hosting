@@ -7,10 +7,12 @@ import { invalidateCachePrefix } from '@/lib/cache';
 import { getRedis } from '@/lib/redis';
 import { removeFiles } from '@/lib/purge';
 
-const MAINTENANCE_INTERVAL_MS = 15_000;
+const MAINTENANCE_INTERVAL_MS = 60_000;
+const DISK_CLEANUP_INTERVAL_MS = 15 * 60_000;
 const REDIS_LOCK_KEY = 'scheduler:maintenance';
-const REDIS_LOCK_TTL_MS = 14_000;
+const REDIS_LOCK_TTL_MS = 55_000;
 const STALE_UPLOAD_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+let lastDiskCleanupAt = 0;
 
 export interface MaintenanceSweepResult {
   expiredToRecycleBin: number;
@@ -72,6 +74,11 @@ export async function runMaintenanceSweep(): Promise<MaintenanceSweepResult> {
 
   let purgedChunks = 0;
   let purgedOrphans = 0;
+  const shouldRunDiskCleanup = Date.now() - lastDiskCleanupAt >= DISK_CLEANUP_INTERVAL_MS;
+  if (!shouldRunDiskCleanup) {
+    return { expiredToRecycleBin, promotedStaging, purgedChunks, purgedOrphans };
+  }
+  lastDiskCleanupAt = Date.now();
   const uploadDir = process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads');
   const resolvedChunksRoot = path.resolve(uploadDir, '.chunks');
   const cutoffMs = Date.now() - STALE_UPLOAD_MAX_AGE_MS;

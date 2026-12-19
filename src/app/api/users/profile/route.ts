@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
-import { getCurrentUser } from '@/lib/auth';
+import path from 'path';
+import { getCurrentUser, isAdmin } from '@/lib/auth';
 import { db, ensureDbInitialized } from '@/db';
-import { users } from '@/db/schema';
-import { eq } from 'drizzle-orm';
+import { albums, mediaAssets, users } from '@/db/schema';
+import { eq, or } from 'drizzle-orm';
 import { invalidateCachePrefix } from '@/lib/cache';
 
 export async function PATCH(request: Request) {
@@ -21,11 +22,49 @@ export async function PATCH(request: Request) {
       avatarUrl = null;
     } else if (typeof body.avatarUrl === 'string') {
       const trimmedAvatar = body.avatarUrl.trim().slice(0, 300);
-      if (trimmedAvatar.startsWith('/uploads/')) {
-        avatarUrl = trimmedAvatar;
-      } else {
+      const base = path.basename(trimmedAvatar);
+      if (!trimmedAvatar.startsWith('/uploads/') || trimmedAvatar !== `/uploads/${base}` || base.startsWith('.')) {
         return NextResponse.json({ error: 'Invalid profile picture path.' }, { status: 400 });
       }
+
+      // Verify ownership & image type to prevent IDOR on unattached/private uploads
+      const [currentProfile] = await db
+        .select({ avatarUrl: users.avatarUrl })
+        .from(users)
+        .where(eq(users.id, user.userId))
+        .limit(1);
+
+      if (currentProfile?.avatarUrl !== trimmedAvatar && !isAdmin(user)) {
+        const [asset] = await db
+          .select({
+            id: mediaAssets.id,
+            mediaType: mediaAssets.mediaType,
+            uploaderId: mediaAssets.uploaderId,
+            albumId: mediaAssets.albumId,
+          })
+          .from(mediaAssets)
+          .where(or(eq(mediaAssets.filePath, trimmedAvatar), eq(mediaAssets.posterPath, trimmedAvatar)))
+          .limit(1);
+
+        if (!asset || asset.mediaType !== 'image') {
+          return NextResponse.json({ error: 'Avatar must reference an image you uploaded.' }, { status: 403 });
+        }
+
+        let ownsAsset = asset.uploaderId === user.userId;
+        if (!ownsAsset && asset.albumId) {
+          const [album] = await db
+            .select({ userId: albums.userId })
+            .from(albums)
+            .where(eq(albums.id, asset.albumId))
+            .limit(1);
+          ownsAsset = album?.userId === user.userId;
+        }
+        if (!ownsAsset) {
+          return NextResponse.json({ error: 'You do not have permission to use this image as your avatar.' }, { status: 403 });
+        }
+      }
+
+      avatarUrl = trimmedAvatar;
     }
 
     const updates: Partial<{ displayName: string; bio: string; avatarUrl: string | null }> = {};

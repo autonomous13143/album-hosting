@@ -24,8 +24,6 @@ import crypto from 'crypto';
 import { cookies } from 'next/headers';
 
 const UPLOAD_SESSION_COOKIE = 'media_upload_session';
-let lastMaintenanceRunAt = 0;
-const MAINTENANCE_INTERVAL_MS = 30_000;
 
 export async function GET(request: Request) {
   try {
@@ -60,62 +58,6 @@ export async function GET(request: Request) {
     }
 
     const now = new Date();
-
-    // Run expired auto-delete (move to Recycle Bin) & staging promotion at most once every 30s to avoid DB write overhead on every read
-    if (Date.now() - lastMaintenanceRunAt > MAINTENANCE_INTERVAL_MS) {
-      lastMaintenanceRunAt = Date.now();
-      // 1. Move expired auto-delete albums to Recycle Bin
-      try {
-        const expired = await db
-          .select({ id: albums.id })
-          .from(albums)
-          .where(and(isNull(albums.deletedAt), isNotNull(albums.autoDeleteAt), lte(albums.autoDeleteAt, now)));
-        if (expired.length > 0) {
-          const expiredIds = expired.map((a) => a.id);
-          await db
-            .update(albums)
-            .set({ deletedAt: now, deletedBy: 'auto-delete', updatedAt: now })
-            .where(inArray(albums.id, expiredIds));
-          invalidateCachePrefix('albums:');
-          invalidateCachePrefix('reels:');
-          invalidateCachePrefix('uploads-acl:');
-          invalidateCachePrefix('recommended:');
-          invalidateCachePrefix('connected:');
-        }
-      } catch {
-        // safe fallback
-      }
-
-      // 2. Auto-promote staged albums whose 2-minute staging buffer has completed
-      try {
-        const readyStaged = await db
-          .select({ id: albums.id })
-          .from(albums)
-          .where(
-            and(
-              eq(albums.status, 'staging'),
-              isNull(albums.deletedAt),
-              isNotNull(albums.stagingReleaseAt),
-              lte(albums.stagingReleaseAt, now)
-            )
-          );
-        if (readyStaged.length > 0) {
-          const readyIds = readyStaged.map((a) => a.id);
-          await db.update(albums).set({ status: 'approved', updatedAt: now }).where(inArray(albums.id, readyIds));
-          const readyItems = await db.select({ postId: albumItems.postId }).from(albumItems).where(inArray(albumItems.albumId, readyIds));
-          const readyPostIds = readyItems.map((i) => i.postId);
-          if (readyPostIds.length > 0) {
-            await db.update(posts).set({ status: 'approved', updatedAt: now }).where(inArray(posts.id, readyPostIds));
-          }
-          invalidateCachePrefix('albums:');
-          invalidateCachePrefix('reels:');
-          invalidateCachePrefix('uploads-acl:');
-          invalidateCachePrefix('recommended:');
-        }
-      } catch {
-        // safe fallback
-      }
-    }
 
     const conditions = [];
 

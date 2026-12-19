@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {
   ShieldAlert,
@@ -25,8 +26,19 @@ import {
   FolderArchive,
   ExternalLink,
   Megaphone,
+  Inbox,
 } from 'lucide-react';
 import { useAppDialog } from '@/components/AppDialogProvider';
+
+const AdminSupportInbox = dynamic(() => import('@/components/admin/AdminSupportInbox'), {
+  loading: () => <div className="p-8 text-center text-xs text-zinc-500">Loading support inbox…</div>,
+});
+const AdminPruningPanel = dynamic(() => import('@/components/admin/AdminPruningPanel'), {
+  loading: () => <div className="p-6 text-center text-xs text-zinc-500">Loading pruning tools…</div>,
+});
+const AdminFingerprintsTab = dynamic(() => import('@/components/admin/AdminFingerprintsTab'), {
+  loading: () => <div className="p-8 text-center text-xs text-zinc-500">Loading takedown hashes…</div>,
+});
 
 interface AdminAlbum {
   id: string;
@@ -117,39 +129,9 @@ export default function AdminDashboardPage() {
   const [currentUser, setCurrentUser] = useState<AdminSession | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
 
-  const [activeTab, setActiveTab] = useState<'users' | 'albums' | 'recycle_bin' | 'broadcast' | 'fingerprints' | 'system'>('users');
-  const [fingerprintsList, setFingerprintsList] = useState<Array<{
-    id: string;
-    sha256: string | null;
-    perceptualHash: string | null;
-    externalUrlHash: string | null;
-    mediaType: string;
-    category: string;
-    reason: string | null;
-    sourceTicketId: string | null;
-    expiresAt: string | null;
-    createdAt: string;
-  }>>([]);
-  const [fingerprintHashDir, setFingerprintHashDir] = useState('');
-  const [fingerprintFetchedAt, setFingerprintFetchedAt] = useState<number>(0);
-  const [loadingFingerprints, setLoadingFingerprints] = useState(false);
-
-  const fetchFingerprints = useCallback(async () => {
-    setLoadingFingerprints(true);
-    try {
-      const res = await fetch('/api/admin/fingerprints');
-      const data = await res.json();
-      if (res.ok) {
-        setFingerprintsList(data.fingerprints || []);
-        setFingerprintHashDir(data.hashDir || '');
-        setFingerprintFetchedAt(Date.now());
-      }
-    } catch {
-      // ignore
-    } finally {
-      setLoadingFingerprints(false);
-    }
-  }, []);
+  const [activeTab, setActiveTab] = useState<
+    'users' | 'albums' | 'recycle_bin' | 'support' | 'fingerprints' | 'broadcast' | 'system'
+  >('users');
   const [broadcastMessage, setBroadcastMessage] = useState('');
   const [broadcastAlbumId, setBroadcastAlbumId] = useState('');
   const [announcementImages, setAnnouncementImages] = useState<string[]>([]);
@@ -205,6 +187,24 @@ export default function AdminDashboardPage() {
   const [recycleBinReports, setRecycleBinReports] = useState<RecycleBinReport[]>([]);
   const [recycleBinClass, setRecycleBinClass] = useState<'albums' | 'reports'>('albums');
   const [albumSearchQuery, setAlbumSearchQuery] = useState('');
+  const [albumsPage, setAlbumsPage] = useState(1);
+  const ALBUMS_PER_PAGE = 50;
+  const filteredAdminAlbums = useMemo(() => {
+    const q = albumSearchQuery.trim().toLowerCase();
+    if (!q) return adminAlbums;
+    return adminAlbums.filter(
+      (a) =>
+        a.title.toLowerCase().includes(q) ||
+        a.authorUsername.toLowerCase().includes(q) ||
+        a.status.toLowerCase().includes(q)
+    );
+  }, [adminAlbums, albumSearchQuery]);
+  const totalAlbumPages = Math.max(1, Math.ceil(filteredAdminAlbums.length / ALBUMS_PER_PAGE));
+  const safeAlbumsPage = Math.min(albumsPage, totalAlbumPages);
+  const paginatedAdminAlbums = useMemo(() => {
+    const start = (safeAlbumsPage - 1) * ALBUMS_PER_PAGE;
+    return filteredAdminAlbums.slice(start, start + ALBUMS_PER_PAGE);
+  }, [filteredAdminAlbums, safeAlbumsPage]);
   const [loadingAlbums, setLoadingAlbums] = useState(false);
   const [editingAlbum, setEditingAlbum] = useState<AdminAlbum | null>(null);
   const [editAlbumForm, setEditAlbumForm] = useState({
@@ -600,7 +600,7 @@ export default function AdminDashboardPage() {
         {/* Telemetry Summary Cards */}
         {telemetry && (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 hover:border-zinc-700 transition-colors space-y-1">
               <div className="flex items-center justify-between text-zinc-400 text-xs">
                 <span>Storage Occupied</span>
                 <HardDrive className="w-4 h-4 text-pink-400" />
@@ -611,7 +611,7 @@ export default function AdminDashboardPage() {
               </span>
             </div>
 
-            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 hover:border-zinc-700 transition-colors space-y-1">
               <div className="flex items-center justify-between text-zinc-400 text-xs">
                 <span>Total Users</span>
                 <Users className="w-4 h-4 text-violet-400" />
@@ -620,7 +620,7 @@ export default function AdminDashboardPage() {
               <span className="text-[10px] text-zinc-500 font-mono">{telemetry.database.engine}</span>
             </div>
 
-            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 hover:border-zinc-700 transition-colors space-y-1">
               <div className="flex items-center justify-between text-zinc-400 text-xs">
                 <span>Published Albums</span>
                 <Layers className="w-4 h-4 text-emerald-400" />
@@ -629,7 +629,7 @@ export default function AdminDashboardPage() {
               <span className="text-[10px] text-zinc-500 font-mono">{telemetry.database.totalMediaFiles} Media Files</span>
             </div>
 
-            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 hover:border-zinc-700 transition-colors space-y-1">
               <div className="flex items-center justify-between text-zinc-400 text-xs">
                 <span>DMCA Notices</span>
                 <FileText className="w-4 h-4 text-amber-400" />
@@ -638,7 +638,7 @@ export default function AdminDashboardPage() {
               <span className="text-[10px] text-zinc-500 font-mono">{telemetry.database.totalReports} Reports</span>
             </div>
 
-            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 space-y-1">
+            <div className="p-4 rounded-2xl bg-zinc-950 border border-zinc-800/80 hover:border-zinc-700 transition-colors space-y-1">
               <div className="flex items-center justify-between text-zinc-400 text-xs">
                 <span>Engine &amp; Memory</span>
                 <Activity className="w-4 h-4 text-sky-400" />
@@ -651,83 +651,128 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* Tab Navigation */}
-        <div className="flex items-center gap-2 border-b border-zinc-800 pb-2 overflow-x-auto whitespace-nowrap">
-          <button
-            onClick={() => setActiveTab('users')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'users'
-                ? 'bg-violet-600 text-white shadow-md shadow-violet-600/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            <span>Users ({usersList.length})</span>
-          </button>
+        {/* Categorized Sticky Glass Tab Navigation */}
+        {(() => {
+          const navGroups: Array<{
+            group: string;
+            items: Array<{
+              id: typeof activeTab;
+              label: string;
+              icon: React.ReactNode;
+              count?: number;
+              onSelect?: () => void;
+            }>;
+          }> = [
+            {
+              group: 'People',
+              items: [
+                {
+                  id: 'users',
+                  label: 'Users',
+                  icon: <Users className="w-3.5 h-3.5" />,
+                  count: usersList.length,
+                },
+              ],
+            },
+            {
+              group: 'Content',
+              items: [
+                {
+                  id: 'albums',
+                  label: 'Albums',
+                  icon: <FolderArchive className="w-3.5 h-3.5" />,
+                  count: adminAlbums.length,
+                },
+                {
+                  id: 'recycle_bin',
+                  label: 'Recycle Bin',
+                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                  count: recycleBinAlbums.length + recycleBinReports.length,
+                },
+              ],
+            },
+            {
+              group: 'Trust & Safety',
+              items: [
+                {
+                  id: 'support',
+                  label: 'Support Inbox',
+                  icon: <Inbox className="w-3.5 h-3.5" />,
+                },
+                {
+                  id: 'fingerprints',
+                  label: '90d Hashes',
+                  icon: <ShieldAlert className="w-3.5 h-3.5" />,
+                },
+              ],
+            },
+            {
+              group: 'Platform',
+              items: [
+                {
+                  id: 'broadcast',
+                  label: 'Broadcast',
+                  icon: <Megaphone className="w-3.5 h-3.5" />,
+                },
+                {
+                  id: 'system',
+                  label: 'System',
+                  icon: <Database className="w-3.5 h-3.5" />,
+                },
+              ],
+            },
+          ];
 
-          <button
-            onClick={() => setActiveTab('albums')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'albums'
-                ? 'bg-violet-600 text-white shadow-md shadow-violet-600/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <FolderArchive className="w-4 h-4" />
-            <span>Albums ({adminAlbums.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('recycle_bin')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'recycle_bin'
-                ? 'bg-pink-600 text-white shadow-md shadow-pink-600/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Trash2 className="w-4 h-4" />
-            <span>Recycle Bin ({recycleBinAlbums.length + recycleBinReports.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('broadcast')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'broadcast'
-                ? 'bg-[#ec4899] text-white shadow-md shadow-pink-600/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Megaphone className="w-4 h-4" />
-            <span>Broadcast</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setActiveTab('fingerprints');
-              void fetchFingerprints();
-            }}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'fingerprints'
-                ? 'bg-pink-600 text-white shadow-md shadow-pink-600/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <ShieldAlert className="w-4 h-4" />
-            <span>90d Hashes</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('system')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-              activeTab === 'system'
-                ? 'bg-violet-600 text-white shadow-md shadow-violet-600/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Database className="w-4 h-4" />
-            <span>System</span>
-          </button>
-        </div>
+          return (
+            <nav
+              aria-label="Admin sections"
+              className="sticky top-[52px] z-30 bg-[#08090d]/90 backdrop-blur-md border border-zinc-800 rounded-2xl p-1.5 overflow-x-auto whitespace-nowrap"
+            >
+              <div className="flex items-center gap-1.5 min-w-max">
+                {navGroups.map((grp, groupIdx) => (
+                  <React.Fragment key={grp.group}>
+                    {groupIdx > 0 && <div className="h-6 w-px bg-zinc-800 mx-0.5 shrink-0" />}
+                    <div className="flex items-center gap-1 px-1">
+                      <span className="hidden sm:inline-block text-[9px] font-bold uppercase tracking-widest text-zinc-500 mr-1 select-none">
+                        {grp.group}
+                      </span>
+                      {grp.items.map((item) => {
+                        const isActive = activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setActiveTab(item.id);
+                              item.onSelect?.();
+                            }}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                              isActive
+                                ? 'bg-[#ec4899] text-white shadow-md shadow-pink-600/30'
+                                : 'text-zinc-400 hover:text-white hover:bg-zinc-900'
+                            }`}
+                          >
+                            {item.icon}
+                            <span>{item.label}</span>
+                            {typeof item.count === 'number' && (
+                              <span
+                                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                                  isActive ? 'bg-black/25 text-white' : 'bg-zinc-900 text-zinc-400'
+                                }`}
+                              >
+                                {item.count}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </React.Fragment>
+                ))}
+              </div>
+            </nav>
+          );
+        })()}
 
         {/* TAB 1: User Management */}
         {activeTab === 'users' && (
@@ -933,7 +978,10 @@ export default function AdminDashboardPage() {
                   type="text"
                   placeholder="Search albums by title, author, or status..."
                   value={albumSearchQuery}
-                  onChange={(e) => setAlbumSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    setAlbumSearchQuery(e.target.value);
+                    setAlbumsPage(1);
+                  }}
                   className="w-full pl-9 pr-4 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white placeholder:text-zinc-500 outline-none focus:border-violet-500"
                 />
               </div>
@@ -961,24 +1009,14 @@ export default function AdminDashboardPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-800/70">
-                    {adminAlbums
-                      .filter((a) => {
-                        const q = albumSearchQuery.trim().toLowerCase();
-                        if (!q) return true;
-                        return (
-                          a.title.toLowerCase().includes(q) ||
-                          a.authorUsername.toLowerCase().includes(q) ||
-                          a.status.toLowerCase().includes(q)
-                        );
-                      })
-                      .map((a) => (
+                    {paginatedAdminAlbums.map((a) => (
                         <tr key={a.id} className="hover:bg-zinc-900/40">
                           <td className="py-3 px-4">
                             <Link href={`/albums/${a.id}`} className="font-bold text-white hover:text-pink-400 inline-flex items-center gap-2.5 group">
                               <div className="w-10 h-13 rounded-lg overflow-hidden bg-zinc-900 border border-zinc-800 shrink-0 flex items-center justify-center">
                                 {a.coverUrl ? (
                                   /* eslint-disable-next-line @next/next/no-img-element */
-                                  <img src={a.coverUrl} alt={a.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                                  <img src={a.coverUrl} alt={a.title} loading="lazy" className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
                                 ) : (
                                   <FolderArchive className="w-4 h-4 text-zinc-600" />
                                 )}
@@ -1052,6 +1090,34 @@ export default function AdminDashboardPage() {
                   </tbody>
                 </table>
               </div>
+              {totalAlbumPages > 1 && (
+                <div className="flex items-center justify-between px-4 py-3 border-t border-zinc-800 bg-zinc-900/40 text-xs text-zinc-400">
+                  <span>
+                    Showing {(safeAlbumsPage - 1) * ALBUMS_PER_PAGE + 1}–{Math.min(safeAlbumsPage * ALBUMS_PER_PAGE, filteredAdminAlbums.length)} of {filteredAdminAlbums.length}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeAlbumsPage <= 1}
+                      onClick={() => setAlbumsPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
+                    >
+                      Prev
+                    </button>
+                    <span className="font-mono text-[11px] text-zinc-300">
+                      {safeAlbumsPage} / {totalAlbumPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeAlbumsPage >= totalAlbumPages}
+                      onClick={() => setAlbumsPage((p) => Math.min(totalAlbumPages, p + 1))}
+                      className="px-3 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 cursor-pointer"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         )}
@@ -1328,6 +1394,9 @@ export default function AdminDashboardPage() {
           </section>
         )}
 
+        {/* TAB 3B: Admin Support Inbox (Contact Form Submissions) */}
+        {activeTab === 'support' && <AdminSupportInbox />}
+
         {/* TAB 4: Site-Wide Broadcast */}
         {activeTab === 'broadcast' && (
           <section className="max-w-xl rounded-2xl border border-zinc-800 bg-zinc-950/70 p-6 space-y-4">
@@ -1519,110 +1588,7 @@ export default function AdminDashboardPage() {
         )}
 
         {/* TAB 5: 90-Day Takedown Hashes */}
-        {activeTab === 'fingerprints' && (
-          <section className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-bold text-white">90-Day Takedown Content Hashes</h2>
-                <p className="text-[11px] text-zinc-400">
-                  All takedown hashes (DMCA &amp; Policy) expire automatically after 90 days. Folder:{' '}
-                  <code className="text-pink-300">{fingerprintHashDir || 'dmca-hashes/'}</code>
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={fetchFingerprints}
-                  className="px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 text-xs font-semibold text-zinc-300 flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingFingerprints ? 'animate-spin' : ''}`} />
-                  <span>Refresh</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await fetch('/api/admin/fingerprints', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ action: 'purgeExpired' }),
-                    });
-                    const data = await res.json();
-                    if (res.ok) {
-                      setActionNotice(data.message);
-                      void fetchFingerprints();
-                    }
-                  }}
-                  className="px-3 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-xs font-bold cursor-pointer"
-                >
-                  Purge Expired (&gt;90d)
-                </button>
-              </div>
-            </div>
-
-            {fingerprintsList.length === 0 ? (
-              <div className="p-10 rounded-2xl border border-zinc-800 bg-zinc-950/60 text-center text-xs text-zinc-500">
-                No active 90-day takedown hashes.
-              </div>
-            ) : (
-              <div className="rounded-2xl border border-zinc-800 bg-zinc-950/60 overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-zinc-800 bg-zinc-900/50 text-zinc-400">
-                        <th className="py-3 px-4 font-bold">Category</th>
-                        <th className="py-3 px-4 font-bold">Reason / Case</th>
-                        <th className="py-3 px-4 font-bold">Hash (SHA-256 / dHash)</th>
-                        <th className="py-3 px-4 font-bold">Expires</th>
-                        <th className="py-3 px-4 font-bold text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-zinc-800/70">
-                      {fingerprintsList.map((fp) => {
-                        const daysLeft = fp.expiresAt && fingerprintFetchedAt > 0
-                          ? Math.max(0, Math.ceil((new Date(fp.expiresAt).getTime() - fingerprintFetchedAt) / (1000 * 60 * 60 * 24)))
-                          : 90;
-                        return (
-                          <tr key={fp.id} className="hover:bg-zinc-900/40">
-                            <td className="py-3 px-4">
-                              <span className="px-2 py-0.5 rounded bg-pink-500/15 text-pink-300 border border-pink-500/30 font-mono text-[10px] uppercase">
-                                {fp.category}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-zinc-300">{fp.reason || fp.sourceTicketId || '—'}</td>
-                            <td className="py-3 px-4 font-mono text-[10px] text-zinc-400">
-                              {fp.sha256 ? `sha256:${fp.sha256.slice(0, 14)}…` : fp.perceptualHash ? `dhash:${fp.perceptualHash.slice(0, 16)}` : 'url-hash'}
-                            </td>
-                            <td className="py-3 px-4 font-mono text-[11px] text-amber-300">{daysLeft}d left</td>
-                            <td className="py-3 px-4 text-right">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const res = await fetch('/api/admin/fingerprints', {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ action: 'unblock', id: fp.id }),
-                                  });
-                                  const data = await res.json();
-                                  if (res.ok) {
-                                    setActionNotice(data.message);
-                                    void fetchFingerprints();
-                                  }
-                                }}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold cursor-pointer"
-                              >
-                                Unblock
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </section>
-        )}
+        {activeTab === 'fingerprints' && <AdminFingerprintsTab onNotice={setActionNotice} />}
 
         {/* TAB 6: System Diagnostics & Security Controls */}
         {activeTab === 'system' && (
@@ -1878,6 +1844,9 @@ export default function AdminDashboardPage() {
                 </div>
               </div>
             </div>
+
+            {/* Granular Reports & Messages Pruning */}
+            <AdminPruningPanel onPruned={fetchTelemetry} />
           </section>
         )}
 

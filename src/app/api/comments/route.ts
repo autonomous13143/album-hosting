@@ -105,7 +105,7 @@ export async function POST(request: Request) {
     const body = await request.json();
     const { albumId, content, authorName } = body;
 
-    if (!albumId || !content || !content.trim()) {
+    if (typeof albumId !== 'string' || !albumId.trim() || typeof content !== 'string' || !content.trim()) {
       return NextResponse.json({ error: 'Album ID and comment message are required.' }, { status: 400 });
     }
 
@@ -125,7 +125,7 @@ export async function POST(request: Request) {
     // Anti-spam link filtering for non-staff
     const isStaff = user && (user.role === 'moderator' || user.role === 'admin');
     if (!isStaff) {
-      const spamLinkRegex = /(https?:\/\/|t\.me\/|telegram\.me\/|wa\.me\/|bit\.ly\/)/i;
+      const spamLinkRegex = /(https?:\/\/|www\.|t\.me\/|telegram\.me\/|wa\.me\/|bit\.ly\/|discord\.gg\/|tinyurl\.com\/)/i;
       if (spamLinkRegex.test(content)) {
         return NextResponse.json(
           { error: 'External links and promotion are prohibited in comments to protect user safety.' },
@@ -136,7 +136,7 @@ export async function POST(request: Request) {
 
     const finalAuthorName = user
       ? user.username
-      : (authorName && authorName.trim() ? authorName.trim().slice(0, 30) : 'Anonymous');
+      : (typeof authorName === 'string' && authorName.trim() ? authorName.trim().slice(0, 30) : 'Anonymous');
 
     const newId = crypto.randomUUID();
     const now = new Date();

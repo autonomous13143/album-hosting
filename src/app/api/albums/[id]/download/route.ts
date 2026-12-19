@@ -243,6 +243,7 @@ export async function GET(request: Request, { params }: RouteParams) {
                 'Content-Type': target.mimeType || 'image/jpeg',
                 'Content-Disposition': `attachment; filename="${downloadName}"`,
                 'Content-Length': String(stat.size),
+                'X-Content-Type-Options': 'nosniff',
                 'Cache-Control': 'no-store',
               },
             });
@@ -260,6 +261,7 @@ export async function GET(request: Request, { params }: RouteParams) {
             'Content-Type': extImg.contentType,
             'Content-Disposition': `attachment; filename="${downloadName}"`,
             'Content-Length': String(extImg.buffer.length),
+            'X-Content-Type-Options': 'nosniff',
             'Cache-Control': 'no-store',
           },
         });
@@ -277,6 +279,7 @@ export async function GET(request: Request, { params }: RouteParams) {
           'Content-Type': target.mimeType || 'application/octet-stream',
           'Content-Disposition': `attachment; filename="${downloadName}"`,
           'Content-Length': String(stat.size),
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'no-store',
         },
       });

@@ -43,6 +43,8 @@ next-env.d.ts
 # local sqlite databases & media storage
 local.db*
 test.db*
+demo.db*
+/demo-uploads/
 /public/uploads/*
 /uploads/*
 Screenshot*.png

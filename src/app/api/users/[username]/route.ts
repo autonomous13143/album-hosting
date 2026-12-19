@@ -3,15 +3,28 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'dri
 import { db, ensureDbInitialized } from '@/db';
 import { albums, mediaAssets, users } from '@/db/schema';
 import { getCurrentUser, isAdmin } from '@/lib/auth';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 
 interface RouteParams {
   params: Promise<{ username: string }>;
 }
 
-export async function GET(_request: Request, { params }: RouteParams) {
+export async function GET(request: Request, { params }: RouteParams) {
   try {
+    const rateCheck = await checkRateLimitAsync(request, 'api');
+    if (!rateCheck.success) {
+      return createRateLimitResponse(rateCheck);
+    }
+
     await ensureDbInitialized();
     const { username } = await params;
+    let decodedUsername: string;
+    try {
+      decodedUsername = decodeURIComponent(username);
+    } catch {
+      return NextResponse.json({ error: 'Invalid username.' }, { status: 400 });
+    }
+
     const viewer = await getCurrentUser();
     const profile = (await db.select({
       id: users.id,
@@ -23,7 +36,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
       isModHighlighted: users.isModHighlighted,
       status: users.status,
       createdAt: users.createdAt,
-    }).from(users).where(eq(users.username, decodeURIComponent(username))).limit(1))[0];
+    }).from(users).where(eq(users.username, decodedUsername)).limit(1))[0];
 
     if (!profile || (profile.status !== 'active' && !isAdmin(viewer))) {
       return NextResponse.json({ error: 'Profile not found.' }, { status: 404 });
@@ -38,9 +51,10 @@ export async function GET(_request: Request, { params }: RouteParams) {
         eq(albums.status, 'approved'),
         and(eq(albums.status, 'staging'), isNotNull(albums.stagingReleaseAt), lte(albums.stagingReleaseAt, now)),
       )!);
+      albumConditions.push(eq(albums.visibility, 'public'));
+      albumConditions.push(isNull(albums.pinHash));
     }
     albumConditions.push(or(isNull(albums.autoDeleteAt), gt(albums.autoDeleteAt, now))!);
-    if (!canSeePrivate) albumConditions.push(eq(albums.visibility, 'public'));
 
     const albumRows = await db.select({
       id: albums.id,

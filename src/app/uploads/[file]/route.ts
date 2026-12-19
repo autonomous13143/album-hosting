@@ -104,15 +104,31 @@ export async function GET(
       .from(mediaAssets)
       .where(or(eq(mediaAssets.filePath, publicPath), eq(mediaAssets.posterPath, publicPath)));
 
-    const avatarOwnerDirect = (
-      await db.select({ id: users.id }).from(users).where(eq(users.avatarUrl, publicPath)).limit(1)
-    )[0];
-    const activeAnnouncementDirect = (
-      await db.select({ imageUrls: siteAnnouncements.imageUrls }).from(siteAnnouncements).where(eq(siteAnnouncements.isActive, 1)).limit(1)
-    )[0];
-    const inAnnouncementDirect = Boolean(
-      activeAnnouncementDirect?.imageUrls && activeAnnouncementDirect.imageUrls.includes(publicPath)
-    );
+    const isUnattached = matchingAssets.length === 0 || matchingAssets.some((a) => !a.albumId && !a.postId);
+    let avatarOwnerDirect: { id: string } | undefined;
+    let inAnnouncementDirect = false;
+    if (isUnattached) {
+      const [avatarRows, activeAnnouncements] = await Promise.all([
+        db.select({ id: users.id }).from(users).where(eq(users.avatarUrl, publicPath)).limit(1),
+        db.select({ imageUrls: siteAnnouncements.imageUrls }).from(siteAnnouncements).where(eq(siteAnnouncements.isActive, 1)),
+      ]);
+      avatarOwnerDirect = avatarRows[0];
+      for (const row of activeAnnouncements) {
+        if (!row.imageUrls) continue;
+        try {
+          const parsed: unknown = JSON.parse(row.imageUrls);
+          if (Array.isArray(parsed) && parsed.some((u) => typeof u === 'string' && u === publicPath)) {
+            inAnnouncementDirect = true;
+            break;
+          }
+        } catch {
+          if (row.imageUrls === publicPath) {
+            inAnnouncementDirect = true;
+            break;
+          }
+        }
+      }
+    }
 
     let granted = false;
     let sawPinForbidden = false;

@@ -2,10 +2,16 @@ import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { getRequestOrigin } from '@/lib/seo';
 import { shouldUseSecureCookie } from '@/lib/auth';
+import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
+  const rateCheck = await checkRateLimitAsync(request, 'auth');
+  if (!rateCheck.success) {
+    return createRateLimitResponse(rateCheck);
+  }
+
   const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
   const origin = getRequestOrigin(request.headers);

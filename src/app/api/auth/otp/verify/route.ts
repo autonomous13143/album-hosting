@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { db, ensureDbInitialized } from '@/db';
 import { emailOtps, users } from '@/db/schema';
-import { and, desc, eq, gt, isNull, or } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, lt, or, sql } from 'drizzle-orm';
 import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { COOKIE_NAME, createSessionToken, getClientIp, hashOtpCode, hashPassword, shouldUseSecureCookie } from '@/lib/auth';
 
@@ -52,12 +52,14 @@ export async function POST(request: Request) {
     }
 
     const submittedHash = hashOtpCode(email, code);
-    const matches = crypto.timingSafeEqual(Buffer.from(otp.codeHash), Buffer.from(submittedHash));
+    const storedBuf = Buffer.from(otp.codeHash, 'utf8');
+    const submittedBuf = Buffer.from(submittedHash, 'utf8');
+    const matches = storedBuf.length === submittedBuf.length && crypto.timingSafeEqual(storedBuf, submittedBuf);
     if (!matches) {
       await db
         .update(emailOtps)
-        .set({ attempts: otp.attempts + 1 })
-        .where(eq(emailOtps.id, otp.id));
+        .set({ attempts: sql`${emailOtps.attempts} + 1` })
+        .where(and(eq(emailOtps.id, otp.id), lt(emailOtps.attempts, 5)));
       return NextResponse.json({ error: 'Incorrect verification code.' }, { status: 401 });
     }
 
@@ -67,9 +69,9 @@ export async function POST(request: Request) {
     let userRecord = (await db.select().from(users).where(eq(users.email, email)).limit(1))[0];
 
     if (purpose === 'register') {
-      if (!USERNAME_REGEX.test(usernameInput) || passwordInput.length < 6) {
+      if (!USERNAME_REGEX.test(usernameInput) || passwordInput.length < 8) {
         return NextResponse.json(
-          { error: 'Username (3–30 valid characters: a-z, 0-9, _, ., -) and password (min 6 chars) are required.' },
+          { error: 'Username (3–30 valid characters: a-z, 0-9, _, ., -) and password (min 8 chars) are required.' },
           { status: 400 }
         );
       }

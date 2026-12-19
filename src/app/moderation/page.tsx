@@ -55,6 +55,9 @@ interface PendingAlbum {
   totalSizeMB: string;
   author: { id: string; username: string };
   media: MediaStripItem[];
+  restrictionReason?: string | null;
+  restrictedBy?: string | null;
+  restrictedAt?: string | null;
 }
 
 interface TicketAlbumPreview {
@@ -602,10 +605,15 @@ export default function ModerationPortalPage() {
   const isAdmin = currentUser?.role === 'admin';
   const pendingQueue = useMemo(() => albums.filter((a) => a.status === 'pending_review'), [albums]);
   const restrictedAlbums = useMemo(() => albums.filter((a) => a.status === 'restricted'), [albums]);
-  const restrictedReports = useMemo(
-    () => communityReports.filter((r) => r.album?.status === 'restricted'),
-    [communityReports]
-  );
+  const restrictedReports = useMemo(() => {
+    const visibleRestrictedIds = new Set(restrictedAlbums.map((a) => a.id));
+    return communityReports.filter(
+      (r) =>
+        r.album?.status === 'restricted' &&
+        !visibleRestrictedIds.has(r.entityId) &&
+        !(r.album?.id && visibleRestrictedIds.has(r.album.id))
+    );
+  }, [communityReports, restrictedAlbums]);
 
   const filteredPending = useMemo(() => {
     const q = pendingSearch.trim().toLowerCase();
@@ -831,6 +839,27 @@ export default function ModerationPortalPage() {
                           <span>{formatModTimeAgo(album.createdAt)}</span>
                         </div>
 
+                        {(album.restrictionReason || album.restrictedBy) && (
+                          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5 font-bold text-amber-300">
+                              <Lock className="w-3 h-3 shrink-0" />
+                              <span>
+                                Restricted by {album.restrictedBy ? `@${album.restrictedBy}` : 'Moderation'}
+                              </span>
+                              {album.restrictedAt && (
+                                <span className="text-[10px] font-normal text-amber-200/70">
+                                  · {formatModTimeAgo(album.restrictedAt)}
+                                </span>
+                              )}
+                            </div>
+                            {album.restrictionReason && (
+                              <p className="text-zinc-200 whitespace-pre-wrap break-words">
+                                {album.restrictionReason}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
                         <MediaStrip albumId={album.id} media={album.media} />
 
                         <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1032,27 +1061,33 @@ export default function ModerationPortalPage() {
                               const isExpanded = Boolean(expandedItems[l.id]);
                               const reasonText = l.reason || '—';
                               const isRestoreOrApprove = l.action === 'restore' || l.action === 'approve';
-                              const isAdminUnrestricted = l.moderator.role === 'admin' && l.action === 'restore';
-                              const actionBadgeClass = isAdminUnrestricted
+                              const isRecycleBinRestore =
+                                l.action === 'restore' && /recycle bin/i.test(l.reason || '');
+                              const isUnrestrict = l.action === 'restore' && !isRecycleBinRestore;
+                              const actionBadgeClass = isRestoreOrApprove
                                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                                : isRestoreOrApprove
-                                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                                  : l.action === 'delete'
-                                    ? 'bg-red-500/15 border-red-500/40 text-red-300'
-                                    : l.action === 'restrict'
-                                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                                      : 'bg-pink-500/15 border-pink-500/30 text-pink-300';
-                              const actionLabel = isAdminUnrestricted
-                                ? 'Admin Unrestricted'
-                                : isRestoreOrApprove
-                                  ? l.isAdminFollowUp
-                                    ? 'Admin Approved'
-                                    : l.action
-                                  : l.action === 'delete'
+                                : l.action === 'delete'
+                                  ? 'bg-red-500/15 border-red-500/40 text-red-300'
+                                  : l.action === 'restrict'
+                                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                    : 'bg-pink-500/15 border-pink-500/30 text-pink-300';
+                              const actionLabel = isRecycleBinRestore
+                                ? l.moderator.role === 'admin'
+                                  ? 'Admin Restored'
+                                  : 'Restored'
+                                : isUnrestrict
+                                  ? l.moderator.role === 'admin'
+                                    ? 'Admin Unrestricted'
+                                    : 'Unrestricted'
+                                  : l.action === 'approve'
                                     ? l.isAdminFollowUp
-                                      ? 'Admin Deleted'
-                                      : 'delete'
-                                    : l.action;
+                                      ? 'Admin Approved'
+                                      : 'approve'
+                                    : l.action === 'delete'
+                                      ? l.isAdminFollowUp
+                                        ? 'Admin Deleted'
+                                        : 'delete'
+                                      : l.action;
                               const rowHighlightClass = l.isAdminFollowUp
                                 ? isRestoreOrApprove
                                   ? 'bg-emerald-500/[0.04]'
@@ -1691,8 +1726,12 @@ export default function ModerationPortalPage() {
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  {restrictedAlbums.map((a) => (
-                    <div key={a.id} className="p-3.5 rounded-2xl bg-[#121216] border border-zinc-800 space-y-2">
+                  {restrictedAlbums.map((a) => {
+                    const linkedReports = communityReports.filter(
+                      (rep) => rep.entityId === a.id || rep.album?.id === a.id
+                    );
+                    return (
+                    <div key={a.id} className="p-3.5 rounded-2xl bg-[#121216] border border-zinc-800 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <div>
                           <Link href={`/albums/${a.id}`} target="_blank" className="font-bold text-white hover:text-pink-400">
@@ -1725,9 +1764,60 @@ export default function ModerationPortalPage() {
                           </button>
                         </div>
                       </div>
+
+                      {(a.restrictionReason || a.restrictedBy) && (
+                        <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5 font-bold text-amber-300">
+                            <Lock className="w-3 h-3 shrink-0" />
+                            <span>
+                              Restricted by {a.restrictedBy ? `@${a.restrictedBy}` : 'Moderation'}
+                            </span>
+                            {a.restrictedAt && (
+                              <span className="text-[10px] font-normal text-amber-200/70">
+                                · {formatModTimeAgo(a.restrictedAt)}
+                              </span>
+                            )}
+                          </div>
+                          {a.restrictionReason && (
+                            <p className="text-zinc-200 whitespace-pre-wrap break-words">
+                              {a.restrictionReason}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {linkedReports.length > 0 && (
+                        <div className="space-y-1.5">
+                          {linkedReports.map((rep) => (
+                            <div
+                              key={rep.id}
+                              className="p-2.5 rounded-xl bg-pink-500/10 border border-pink-500/30 flex flex-wrap items-start justify-between gap-2 text-[11px]"
+                            >
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex items-center gap-1.5 font-bold text-pink-300">
+                                  <Flag className="w-3 h-3 shrink-0" />
+                                  <span className="capitalize">Report: {rep.category.replace('_', ' ')}</span>
+                                </div>
+                                <p className="text-zinc-200 break-words">
+                                  <LinkifiedText text={rep.reason} />
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteReport(rep.id)}
+                                className="px-2.5 py-1 rounded-full bg-pink-600/20 hover:bg-pink-600/30 border border-pink-500/40 text-pink-300 text-[10px] font-bold cursor-pointer shrink-0"
+                              >
+                                Delete Report
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
                       <MediaStrip albumId={a.id} media={a.media} />
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
