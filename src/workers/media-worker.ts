@@ -14,6 +14,7 @@ import {
   recordUploadStrike,
 } from '../lib/fingerprint';
 import { invalidateCachePrefix } from '../lib/cache';
+import { fetchImageEmbedding, upsertMediaEmbedding } from '../lib/embeddings';
 import type { MediaJobPayload } from '../lib/queue';
 
 const redisUrl = process.env.REDIS_URL?.trim();
@@ -31,6 +32,34 @@ const worker = new Worker<MediaJobPayload>(
       for (const key of job.data.keys) {
         await deleteObjectFromR2(key);
         await deleteUploadedFile(key);
+      }
+      return;
+    }
+
+    if (job.data.type === 'embed-album') {
+      const { albumId } = job.data;
+      const assets = await db.select().from(mediaAssets).where(eq(mediaAssets.albumId, albumId));
+      for (const asset of assets) {
+        const candidate = asset.posterPath || (asset.mediaType === 'image' ? asset.filePath : null);
+        if (!candidate) continue;
+        try {
+          let buf: Buffer | null = null;
+          let mimeType = 'image/jpeg';
+          if (candidate.startsWith('http://') || candidate.startsWith('https://')) {
+            const res = await fetch(candidate, { signal: AbortSignal.timeout(10_000) });
+            if (!res.ok) continue;
+            buf = Buffer.from(await res.arrayBuffer());
+            mimeType = res.headers.get('content-type') || 'image/jpeg';
+          } else {
+            const diskPath = path.join(UPLOAD_DIR, path.basename(candidate));
+            if (!fs.existsSync(diskPath)) continue;
+            buf = await fs.promises.readFile(diskPath);
+          }
+          const { embedding, model } = await fetchImageEmbedding(buf, mimeType, 'thumb.jpg');
+          await upsertMediaEmbedding(asset.id, albumId, embedding, model);
+        } catch {
+          // Non-fatal: continue indexing remaining thumbnails in the album
+        }
       }
       return;
     }

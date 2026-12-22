@@ -2,6 +2,7 @@ import { Queue } from 'bullmq';
 
 export type MediaJobPayload =
   | { type: 'scan-staging-album'; albumId: string; userId?: string | null }
+  | { type: 'embed-album'; albumId: string }
   | { type: 'purge-r2-keys'; keys: string[] };
 
 let mediaQueue: Queue<MediaJobPayload> | null = null;

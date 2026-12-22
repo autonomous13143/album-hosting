@@ -20,6 +20,7 @@ import {
 import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { getCached, setCached, invalidateCachePrefix } from '@/lib/cache';
 import { getSiteSettings } from '@/lib/site-settings';
+import { enqueueMediaJob } from '@/lib/queue';
 import crypto from 'crypto';
 import { cookies } from 'next/headers';
 
@@ -608,6 +609,7 @@ export async function POST(request: Request) {
     invalidateCachePrefix('albums:');
     invalidateCachePrefix('reels:');
     invalidateCachePrefix('recommended:');
+    void enqueueMediaJob({ type: 'embed-album', albumId }).catch(() => {});
 
     return NextResponse.json({
       success: true,
