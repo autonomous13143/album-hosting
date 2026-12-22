@@ -136,23 +136,16 @@ export async function searchSimilarByVector(
     limit?: number;
     minSimilarity?: number;
     mediaType?: 'all' | 'image' | 'video';
-    excludeMediaAssetId?: string | null;
   }
 ): Promise<VisualSearchResult[]> {
   if (!isPostgresDb || !pgPool) return [];
   const ready = await ensureEmbeddingsSchema();
   if (!ready) return [];
 
-  const limit = Math.min(Math.max(1, options.limit ?? 36), 60);
+  const limit = Math.min(Math.max(1, options.limit ?? 60), 60);
   const minSimilarity = Math.max(0, Math.min(99, options.minSimilarity ?? 0));
   const vecLiteral = formatVectorLiteral(vector);
   const params: Array<string | number> = [vecLiteral, limit];
-
-  let excludeClause = '';
-  if (options.excludeMediaAssetId) {
-    params.push(options.excludeMediaAssetId);
-    excludeClause = `AND m.id <> $${params.length}`;
-  }
 
   let mediaTypeClause = '';
   if (options.mediaType === 'image' || options.mediaType === 'video') {
@@ -181,106 +174,76 @@ export async function searchSimilarByVector(
       AND (p.status IS NULL OR p.status NOT IN ('restricted', 'rejected'))
     `;
 
-  const res = await pgPool.query<{
-    media_asset_id: string;
-    album_id: string;
-    album_slug: string;
-    album_title: string;
-    media_type: 'image' | 'video';
-    source_type: 'upload' | 'embed' | 'external_image';
-    file_path: string;
-    poster_path: string | null;
-    status: string;
-    visibility: string;
-    is_protected: boolean;
-    is_deleted: boolean;
-    distance: number;
-  }>(
-    `
-      SELECT
-        m.id AS media_asset_id,
-        a.id AS album_id,
-        a.slug AS album_slug,
-        a.title AS album_title,
-        m.media_type,
-        m.source_type,
-        m.file_path,
-        m.poster_path,
-        a.status,
-        a.visibility,
-        (a.pin_hash IS NOT NULL) AS is_protected,
-        (a.deleted_at IS NOT NULL) AS is_deleted,
-        (e.embedding <=> $1::halfvec) AS distance
-      FROM media_embeddings e
-      INNER JOIN media_assets m ON m.id = e.media_asset_id
-      INNER JOIN albums a ON a.id = e.album_id
-      LEFT JOIN posts p ON p.id = m.post_id
-      WHERE 1 = 1
-        ${rbacClause}
-        ${mediaTypeClause}
-        ${similarityClause}
-        ${excludeClause}
-      ORDER BY e.embedding <=> $1::halfvec ASC
-      LIMIT $2
-    `,
-    params
-  );
+  const client = await pgPool.connect();
+  try {
+    await client.query('BEGIN');
+    // Raise ef_search above the default (40) so RBAC/mediaType filters don't starve results
+    await client.query('SET LOCAL hnsw.ef_search = 100');
+    const res = await client.query<{
+      media_asset_id: string;
+      album_id: string;
+      album_slug: string;
+      album_title: string;
+      media_type: 'image' | 'video';
+      source_type: 'upload' | 'embed' | 'external_image';
+      file_path: string;
+      poster_path: string | null;
+      status: string;
+      visibility: string;
+      is_protected: boolean;
+      is_deleted: boolean;
+      distance: number;
+    }>(
+      `
+        SELECT
+          m.id AS media_asset_id,
+          a.id AS album_id,
+          a.slug AS album_slug,
+          a.title AS album_title,
+          m.media_type,
+          m.source_type,
+          m.file_path,
+          m.poster_path,
+          a.status,
+          a.visibility,
+          (a.pin_hash IS NOT NULL) AS is_protected,
+          (a.deleted_at IS NOT NULL) AS is_deleted,
+          (e.embedding <=> $1::halfvec) AS distance
+        FROM media_embeddings e
+        INNER JOIN media_assets m ON m.id = e.media_asset_id
+        INNER JOIN albums a ON a.id = e.album_id
+        LEFT JOIN posts p ON p.id = m.post_id
+        WHERE 1 = 1
+          ${rbacClause}
+          ${mediaTypeClause}
+          ${similarityClause}
+        ORDER BY e.embedding <=> $1::halfvec ASC
+        LIMIT $2
+      `,
+      params
+    );
+    await client.query('COMMIT');
 
-  return res.rows.map((row) => ({
-    mediaAssetId: row.media_asset_id,
-    albumId: row.album_id,
-    albumSlug: row.album_slug,
-    albumTitle: row.album_title,
-    mediaType: row.media_type,
-    sourceType: row.source_type,
-    previewUrl: row.poster_path || (row.media_type === 'image' ? row.file_path : null),
-    similarity: Math.max(0, Math.min(100, Math.round((1 - Number(row.distance)) * 100))),
-    status: row.status,
-    visibility: row.visibility,
-    isProtected: Boolean(row.is_protected),
-    isDeleted: Boolean(row.is_deleted),
-  }));
-}
-
-export async function getStoredVectorByMediaId(
-  mediaAssetId: string,
-  options?: { isAdminViewer?: boolean }
-): Promise<number[] | null> {
-  if (!isPostgresDb || !pgPool) return null;
-  const ready = await ensureEmbeddingsSchema();
-  if (!ready) return null;
-
-  const rbacClause = options?.isAdminViewer
-    ? ''
-    : `
-      AND a.deleted_at IS NULL
-      AND a.status = 'approved'
-      AND a.visibility = 'public'
-      AND a.pin_hash IS NULL
-      AND (a.auto_delete_at IS NULL OR a.auto_delete_at > NOW())
-      AND (p.status IS NULL OR p.status NOT IN ('restricted', 'rejected'))
-    `;
-
-  const res = await pgPool.query<{ vec: string }>(
-    `
-      SELECT e.embedding::text AS vec
-      FROM media_embeddings e
-      INNER JOIN media_assets m ON m.id = e.media_asset_id
-      INNER JOIN albums a ON a.id = e.album_id
-      LEFT JOIN posts p ON p.id = m.post_id
-      WHERE e.media_asset_id = $1
-        ${rbacClause}
-      LIMIT 1
-    `,
-    [mediaAssetId]
-  );
-  const raw = res.rows[0]?.vec;
-  if (!raw) return null;
-  const parsed = raw
-    .replace(/^\[|\]$/g, '')
-    .split(',')
-    .map((v) => Number(v.trim()));
-  return parsed.length === EMBED_DIM && parsed.every(Number.isFinite) ? parsed : null;
+    return res.rows.map((row) => ({
+      mediaAssetId: row.media_asset_id,
+      albumId: row.album_id,
+      albumSlug: row.album_slug,
+      albumTitle: row.album_title,
+      mediaType: row.media_type,
+      sourceType: row.source_type,
+      previewUrl: row.poster_path || (row.media_type === 'image' ? row.file_path : null),
+      similarity: Math.max(0, Math.min(100, Math.round((1 - Number(row.distance)) * 100))),
+      status: row.status,
+      visibility: row.visibility,
+      isProtected: Boolean(row.is_protected),
+      isDeleted: Boolean(row.is_deleted),
+    }));
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function upsertMediaEmbedding(

@@ -28,7 +28,7 @@ if (typeof setInterval !== 'undefined') {
   }
 }
 
-export type RateLimitType = 'api' | 'auth' | 'upload' | 'dmca' | 'chat' | 'media';
+export type RateLimitType = 'api' | 'auth' | 'upload' | 'dmca' | 'chat' | 'media' | 'search_image';
 
 const LIMITS: Record<RateLimitType, { max: number; windowMs: number }> = {
   api: { max: 300, windowMs: 60_000 },      // 300 requests/min accommodates heavy browsing & shared NAT IPs
@@ -37,6 +37,7 @@ const LIMITS: Record<RateLimitType, { max: number; windowMs: number }> = {
   upload: { max: 120, windowMs: 60_000 },   // Allows large multi-file albums while limiting cheap request floods.
   dmca: { max: 25, windowMs: 60_000 },      // 25 statutory actions/min
   chat: { max: 40, windowMs: 60_000 },      // 40 messages/min
+  search_image: { max: 15, windowMs: 60_000 }, // 15 visual searches/min (protects CPU ONNX embed-service)
 };
 
 // Known scraper user agents attempting headless bulk extraction
@@ -162,7 +163,7 @@ export function checkRateLimit(request: Request, type: RateLimitType = 'api'): R
   const isAggressiveScraper =
     !isSearchEngineBot(userAgent) &&
     DISALLOWED_SCRAPER_BOTS.some((bot) => userAgent.includes(bot));
-  if (isAggressiveScraper && (type === 'upload' || type === 'auth' || type === 'dmca' || type === 'api' || type === 'media')) {
+  if (isAggressiveScraper && (type === 'upload' || type === 'auth' || type === 'dmca' || type === 'api' || type === 'media' || type === 'search_image')) {
     return {
       success: false,
       limit: 0,
@@ -239,7 +240,7 @@ export async function checkRateLimitAsync(
   const isAggressiveScraper =
     !isSearchEngineBot(userAgent) &&
     DISALLOWED_SCRAPER_BOTS.some((bot) => userAgent.includes(bot));
-  if (isAggressiveScraper && (type === 'upload' || type === 'auth' || type === 'dmca' || type === 'api' || type === 'media')) {
+  if (isAggressiveScraper && (type === 'upload' || type === 'auth' || type === 'dmca' || type === 'api' || type === 'media' || type === 'search_image')) {
     return {
       success: false,
       limit: 0,

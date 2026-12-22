@@ -1,8 +1,7 @@
 'use client';
 
-import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
 import { ScanSearch, UploadCloud, X, Film, ShieldAlert, Lock, Trash2, Loader2 } from 'lucide-react';
 import { buildAlbumPath } from '@/lib/seo';
 
@@ -21,9 +20,7 @@ interface SearchResultItem {
   isDeleted: boolean;
 }
 
-function ImageSearchContent() {
-  const searchParams = useSearchParams();
-  const initialMediaId = searchParams.get('mediaId')?.trim() || '';
+export default function ImageSearchPage() {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -89,43 +86,6 @@ function ImageSearchContent() {
     return Array.from(map.values()).sort((a, b) => b.bestSimilarity - a.bestSimilarity);
   }, [filteredResults]);
 
-  const runSimilarByMediaId = useCallback(async (mediaAssetId: string) => {
-    setLoading(true);
-    setError(null);
-    setHasSearched(true);
-    try {
-      const res = await fetch('/api/search/image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mediaAssetId }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setResults([]);
-        setError(data.error || 'Visual search failed.');
-        return;
-      }
-      setResults(data.results || []);
-      setScope(data.scope === 'admin' ? 'admin' : 'public');
-    } catch {
-      setResults([]);
-      setError('Network error while searching.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!initialMediaId) return;
-    let active = true;
-    queueMicrotask(() => {
-      if (active) void runSimilarByMediaId(initialMediaId);
-    });
-    return () => {
-      active = false;
-    };
-  }, [initialMediaId, runSimilarByMediaId]);
-
   useEffect(() => {
     return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -157,8 +117,6 @@ function ImageSearchContent() {
     try {
       const form = new FormData();
       form.append('file', selectedFile);
-      form.append('mediaType', mediaFilter);
-      form.append('minSimilarity', String(minSimilarity));
       const res = await fetch('/api/search/image', { method: 'POST', body: form });
       const data = await res.json();
       if (!res.ok) {
@@ -469,13 +427,5 @@ function ImageSearchContent() {
         </div>
       )}
     </div>
-  );
-}
-
-export default function ImageSearchPage() {
-  return (
-    <Suspense fallback={<div className="max-w-6xl mx-auto px-4 py-12 text-xs text-zinc-500">Loading visual search…</div>}>
-      <ImageSearchContent />
-    </Suspense>
   );
 }

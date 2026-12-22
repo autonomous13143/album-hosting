@@ -6,7 +6,26 @@ const DATABASE_URL = process.env.DATABASE_URL || '';
 const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(process.cwd(), 'uploads'));
 const EMBED_SERVICE_URL = (process.env.EMBED_SERVICE_URL || 'http://127.0.0.1:8081').replace(/\/+$/, '');
 const BATCH_SIZE = Math.max(1, Number(process.env.BACKFILL_BATCH) || 100);
+const SKIP_FILE = path.resolve(process.env.BACKFILL_SKIP_FILE || path.join(process.cwd(), '.backfill-skipped.json'));
 const EMBED_DIM = 768;
+
+function loadSkippedIds() {
+  try {
+    const raw = fs.readFileSync(SKIP_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSkippedIds(skipSet) {
+  try {
+    fs.writeFileSync(SKIP_FILE, JSON.stringify([...skipSet], null, 2), 'utf8');
+  } catch {
+    // ignore read-only FS errors
+  }
+}
 
 if (!DATABASE_URL.startsWith('postgres://') && !DATABASE_URL.startsWith('postgresql://')) {
   console.error('ERROR: DATABASE_URL must point to PostgreSQL with pgvector enabled.');
@@ -66,6 +85,8 @@ async function main() {
       ON media_embeddings USING hnsw (embedding halfvec_cosine_ops)
     `);
 
+    const skipSet = loadSkippedIds();
+    const skipList = [...skipSet];
     const missing = await client.query(
       `
         SELECT m.id, m.album_id, m.media_type, m.file_path, m.poster_path
@@ -74,13 +95,14 @@ async function main() {
         WHERE e.media_asset_id IS NULL
           AND m.album_id IS NOT NULL
           AND (m.poster_path IS NOT NULL OR m.media_type = 'image')
+          ${skipList.length > 0 ? 'AND NOT (m.id = ANY($2::text[]))' : ''}
         ORDER BY m.created_at DESC
         LIMIT $1
       `,
-      [BATCH_SIZE]
+      skipList.length > 0 ? [BATCH_SIZE, skipList] : [BATCH_SIZE]
     );
 
-    console.log(`Found ${missing.rows.length} unindexed media item(s) in this batch.`);
+    console.log(`Found ${missing.rows.length} unindexed media item(s) in this batch (skipping ${skipSet.size} known-failed IDs).`);
     let ok = 0;
     let skipped = 0;
 
@@ -89,6 +111,7 @@ async function main() {
         const asset = await readAssetBytes(row.file_path, row.poster_path, row.media_type);
         if (!asset) {
           skipped++;
+          skipSet.add(row.id);
           continue;
         }
         const { embedding, model } = await embedBytes(asset.buffer, asset.mimeType);
@@ -104,10 +127,12 @@ async function main() {
         ok++;
       } catch (err) {
         skipped++;
+        skipSet.add(row.id);
         console.warn(`Skipped ${row.id}:`, err.message);
       }
     }
 
+    if (skipped > 0) saveSkippedIds(skipSet);
     console.log(`Backfill complete: ${ok} indexed, ${skipped} skipped.`);
   } finally {
     client.release();

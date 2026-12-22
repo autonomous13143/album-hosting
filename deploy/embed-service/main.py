@@ -1,3 +1,4 @@
+import asyncio
 import io
 import os
 import threading
@@ -115,7 +116,7 @@ async def embed(file: UploadFile = File(...)):
         raise HTTPException(status_code=503, detail=f"Model unavailable: {exc}") from exc
 
     tensor = _preprocess(raw)
-    outputs = sess.run(None, {_input_name: tensor})
+    outputs = await asyncio.to_thread(sess.run, None, {_input_name: tensor})
     embedding = _extract_embedding(outputs)
     return {
         "model": MODEL_NAME,
