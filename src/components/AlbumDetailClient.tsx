@@ -232,6 +232,7 @@ export default function AlbumDetailClient({
   // Likes state
   const [liked, setLiked] = useState(false);
   const [likesCount, setLikesCount] = useState(initialAlbum?.likeCount || 0);
+  const [liking, setLiking] = useState(false);
 
   // Bookmark / Favorites state
   const [saved, setSaved] = useState(false);
@@ -463,16 +464,21 @@ export default function AlbumDetailClient({
 
   const handleSaveToggle = async () => {
     if (saving) return;
+    const prevSaved = saved;
+    // Optimistic update: flip UI immediately, roll back on error/unauth
+    setSaved(!prevSaved);
     setSaving(true);
     try {
       const res = await fetch(`/api/albums/${id}/save`, { method: 'POST' });
       const data = await res.json();
       if (res.ok) {
-        setSaved(data.saved);
+        setSaved(Boolean(data.saved));
       } else {
+        setSaved(prevSaved);
         await alertDialog({ title: 'Bookmark', message: data.error || 'Please sign in to bookmark leaks.', tone: 'info' });
       }
     } catch {
+      setSaved(prevSaved);
       await alertDialog({ title: 'Bookmark Failed', message: 'Failed to update bookmark.', tone: 'error' });
     } finally {
       setSaving(false);
@@ -501,16 +507,28 @@ export default function AlbumDetailClient({
   };
 
   const handleLikeToggle = async () => {
+    if (liking) return;
+    const prevLiked = liked;
+    const prevCount = likesCount;
+    // Optimistic update: reflect tap immediately, reconcile or roll back
+    setLiked(!prevLiked);
+    setLikesCount(prevLiked ? Math.max(0, prevCount - 1) : prevCount + 1);
+    setLiking(true);
     try {
       const res = await fetch(`/api/albums/${id}/like`, { method: 'POST' });
       const data = await res.json();
       if (res.ok) {
-        setLiked(data.liked);
-        setLikesCount(data.likeCount);
+        setLiked(Boolean(data.liked));
+        if (typeof data.likeCount === 'number') setLikesCount(data.likeCount);
+      } else {
+        setLiked(prevLiked);
+        setLikesCount(prevCount);
       }
     } catch {
-      setLiked(!liked);
-      setLikesCount((c) => (liked ? Math.max(0, c - 1) : c + 1));
+      setLiked(prevLiked);
+      setLikesCount(prevCount);
+    } finally {
+      setLiking(false);
     }
   };
 

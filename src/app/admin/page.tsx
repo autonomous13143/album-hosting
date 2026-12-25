@@ -1945,9 +1945,9 @@ export default function AdminDashboardPage() {
         )}
         {/* Edit Album Modal */}
         {editingAlbum && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="max-w-md w-full rounded-2xl bg-zinc-950 border border-zinc-800 p-6 space-y-4 shadow-2xl">
-              <h3 className="font-bold text-base text-white">Edit Album</h3>
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto overscroll-contain">
+            <div className="max-w-md w-full max-h-[90vh] flex flex-col rounded-2xl bg-zinc-950 border border-zinc-800 p-6 gap-4 shadow-2xl overflow-hidden">
+              <h3 className="font-bold text-base text-white shrink-0">Edit Album</h3>
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
