@@ -2,18 +2,21 @@ import { Worker } from 'bullmq';
 import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import { eq, inArray } from 'drizzle-orm';
 import { db, ensureDbInitialized } from '../db';
 import { albums, albumItems, mediaAssets, moderationLogs, posts } from '../db/schema';
 import { UPLOAD_DIR, deleteUploadedFile, purgeStaleChunkSessions } from '../lib/storage';
-import { deleteObjectFromR2 } from '../lib/r2';
+import { deleteObjectFromR2, getR2PublicUrl } from '../lib/r2';
 import {
   checkPerceptualHashBlocked,
+  checkSha256Blocked,
   computeImageDHash,
   computeVideoKeyframeHashes,
   recordUploadStrike,
 } from '../lib/fingerprint';
 import { invalidateCachePrefix } from '../lib/cache';
+import { fetchImageEmbedding, upsertMediaEmbedding } from '../lib/embeddings';
 import type { MediaJobPayload } from '../lib/queue';
 
 const redisUrl = process.env.REDIS_URL?.trim();
@@ -31,6 +34,97 @@ const worker = new Worker<MediaJobPayload>(
       for (const key of job.data.keys) {
         await deleteObjectFromR2(key);
         await deleteUploadedFile(key);
+      }
+      return;
+    }
+
+    if (job.data.type === 'verify-r2-asset') {
+      const { assetId, objectKey, mediaType, userId, ipAddress } = job.data;
+      const publicUrl = getR2PublicUrl(objectKey);
+      let tempPath: string | null = null;
+      try {
+        const res = await fetch(publicUrl, { signal: AbortSignal.timeout(30_000) });
+        if (!res.ok) return;
+        const buf = Buffer.from(await res.arrayBuffer());
+        const realSha256 = crypto.createHash('sha256').update(buf).digest('hex');
+
+        const shaHit = await checkSha256Blocked(realSha256);
+        let blockedMatch = shaHit.matched
+          ? { fingerprintId: shaHit.fingerprintId, category: shaHit.category || 'other', action: 'r2_worker_sha256_blocked' }
+          : null;
+
+        if (!blockedMatch) {
+          let pHash: string | null = null;
+          if (mediaType === 'image') {
+            pHash = await computeImageDHash(buf);
+          } else {
+            tempPath = path.join(os.tmpdir(), `r2-verify-${crypto.randomUUID()}.mp4`);
+            await fs.promises.writeFile(tempPath, buf);
+            pHash = await computeVideoKeyframeHashes(tempPath);
+          }
+          if (pHash) {
+            const pHit = await checkPerceptualHashBlocked(pHash, mediaType);
+            if (pHit.matched && pHit.confidence === 'high') {
+              blockedMatch = {
+                fingerprintId: pHit.fingerprintId,
+                category: pHit.category || 'other',
+                action: 'r2_worker_dhash_blocked',
+              };
+            }
+          }
+        }
+
+        if (blockedMatch) {
+          await deleteObjectFromR2(objectKey);
+          await db.delete(mediaAssets).where(eq(mediaAssets.id, assetId));
+          await recordUploadStrike({
+            userId: userId ?? null,
+            ipAddress: ipAddress ?? null,
+            fingerprintId: blockedMatch.fingerprintId,
+            category: blockedMatch.category,
+            actionTaken: blockedMatch.action,
+          });
+          invalidateCachePrefix('albums:');
+          invalidateCachePrefix('reels:');
+          return;
+        }
+
+        await db
+          .update(mediaAssets)
+          .set({ fileHash: realSha256 })
+          .where(eq(mediaAssets.id, assetId));
+      } finally {
+        if (tempPath) {
+          await fs.promises.unlink(tempPath).catch(() => {});
+        }
+      }
+      return;
+    }
+
+    if (job.data.type === 'embed-album') {
+      const { albumId } = job.data;
+      const assets = await db.select().from(mediaAssets).where(eq(mediaAssets.albumId, albumId));
+      for (const asset of assets) {
+        const candidate = asset.posterPath || (asset.mediaType === 'image' ? asset.filePath : null);
+        if (!candidate) continue;
+        try {
+          let buf: Buffer | null = null;
+          let mimeType = 'image/jpeg';
+          if (candidate.startsWith('http://') || candidate.startsWith('https://')) {
+            const res = await fetch(candidate, { signal: AbortSignal.timeout(10_000) });
+            if (!res.ok) continue;
+            buf = Buffer.from(await res.arrayBuffer());
+            mimeType = res.headers.get('content-type') || 'image/jpeg';
+          } else {
+            const diskPath = path.join(UPLOAD_DIR, path.basename(candidate));
+            if (!fs.existsSync(diskPath)) continue;
+            buf = await fs.promises.readFile(diskPath);
+          }
+          const { embedding, model } = await fetchImageEmbedding(buf, mimeType, 'thumb.jpg');
+          await upsertMediaEmbedding(asset.id, albumId, embedding, model);
+        } catch {
+          // Non-fatal: continue indexing remaining thumbnails in the album
+        }
       }
       return;
     }

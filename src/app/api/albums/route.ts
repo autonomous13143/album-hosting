@@ -20,6 +20,7 @@ import {
 import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { getCached, setCached, invalidateCachePrefix } from '@/lib/cache';
 import { getSiteSettings } from '@/lib/site-settings';
+import { enqueueMediaJob } from '@/lib/queue';
 import crypto from 'crypto';
 import { cookies } from 'next/headers';
 
@@ -43,7 +44,7 @@ export async function GET(request: Request) {
     const parsedLimit = rawLimit ? parseInt(rawLimit, 10) : (section ? 8 : 30);
     const limit = Math.min(Math.max(1, isNaN(parsedLimit) ? 30 : parsedLimit), 100);
 
-    const cacheKey = !canModerate(user) && !isMine && !isSaved
+    const cacheKey = !isAdmin(user) && !isMine && !isSaved
       ? `albums:${user ? user.userId : 'anon'}:${searchParams.toString()}`
       : null;
     if (cacheKey) {
@@ -86,9 +87,9 @@ export async function GET(request: Request) {
       // Private (unlisted) albums are visible only to their owner (via mine=true) and admins — NEVER moderators.
       if (!isAdmin(user)) conditions.push(eq(albums.visibility, 'public'));
 
-      // Moderators may review public albums in any moderation state, but private
-      // albums remain strictly hidden from non-admins.
-      if (!canModerate(user)) {
+      // Unapproved / guest pending_review albums stay hidden from feed for guests, users, and moderators;
+      // only admins see unapproved albums in the feed (moderators review them in /moderation).
+      if (!isAdmin(user)) {
         const visibleStatuses = [
           eq(albums.status, 'approved'),
           and(eq(albums.status, 'staging'), isNotNull(albums.stagingReleaseAt), lte(albums.stagingReleaseAt, now)),
@@ -608,6 +609,7 @@ export async function POST(request: Request) {
     invalidateCachePrefix('albums:');
     invalidateCachePrefix('reels:');
     invalidateCachePrefix('recommended:');
+    void enqueueMediaJob({ type: 'embed-album', albumId }).catch(() => {});
 
     return NextResponse.json({
       success: true,

@@ -7,6 +7,7 @@ import { mediaAssets } from '@/db/schema';
 import { canModerate, getClientIp, getCurrentUser } from '@/lib/auth';
 import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { deleteObjectFromR2, getR2PublicUrl } from '@/lib/r2';
+import { enqueueMediaJob } from '@/lib/queue';
 import { getSiteSettings } from '@/lib/site-settings';
 import { buildBlockedWarningMessage, checkSha256Blocked, recordUploadStrike } from '@/lib/fingerprint';
 import { getActiveChunkStagingStats, MAX_ANONYMOUS_ALBUM_SIZE, validateFile } from '@/lib/storage';
@@ -114,6 +115,15 @@ export async function POST(request: Request) {
       exifStripped: 0,
       createdAt: new Date(),
     });
+
+    await enqueueMediaJob({
+      type: 'verify-r2-asset',
+      assetId,
+      objectKey,
+      mediaType: validation.mediaType,
+      userId: user?.userId ?? null,
+      ipAddress: getClientIp(request),
+    }).catch(() => {});
 
     const res = NextResponse.json({
       success: true,

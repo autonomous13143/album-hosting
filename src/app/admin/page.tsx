@@ -81,7 +81,7 @@ interface AdminUser {
   username: string;
   email: string;
   displayName?: string | null;
-  role: 'user' | 'moderator' | 'admin';
+  role: 'anonymous' | 'user' | 'moderator' | 'admin';
   status: 'active' | 'suspended' | 'banned';
   ipAddress?: string | null;
   lastActiveAt?: string | null;
@@ -827,6 +827,7 @@ export default function AdminDashboardPage() {
                       {filteredUsers.map((u) => {
                         const isSelf = u.id === currentUser?.id || u.username === currentUser?.username;
                         const isProtectedRoot = u.username.toLowerCase() === 'uadmin';
+                        const isProtectedSystem = u.id === 'anonymous-system-user' || u.role === 'anonymous';
                         const isBanned = u.status === 'banned';
                         const isSuspended = u.status === 'suspended';
 
@@ -852,9 +853,13 @@ export default function AdminDashboardPage() {
                             </td>
 
                             <td className="px-4 py-3">
-                              {isSelf || isProtectedRoot ? (
-                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-pink-500/20 text-pink-300 border border-pink-500/40">
-                                  {isProtectedRoot ? 'ADMIN (PROTECTED)' : 'ADMIN (ROOT)'}
+                              {isSelf || isProtectedRoot || isProtectedSystem ? (
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                  isProtectedSystem
+                                    ? 'bg-zinc-500/20 text-zinc-200 border-zinc-500/40'
+                                    : 'bg-pink-500/20 text-pink-300 border-pink-500/40'
+                                }`}>
+                                  {isProtectedSystem ? 'SYSTEM (PROTECTED)' : isProtectedRoot ? 'ADMIN (PROTECTED)' : 'ADMIN (ROOT)'}
                                 </span>
                               ) : (
                                 <select
@@ -902,7 +907,7 @@ export default function AdminDashboardPage() {
                             </td>
 
                             <td className="px-4 py-3 text-right">
-                              {!isSelf && !isProtectedRoot && (
+                              {!isSelf && !isProtectedRoot && !isProtectedSystem && (
                                 <div className="flex items-center justify-end gap-1.5">
                                   {isBanned ? (
                                     <button
@@ -1945,9 +1950,9 @@ export default function AdminDashboardPage() {
         )}
         {/* Edit Album Modal */}
         {editingAlbum && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="max-w-md w-full rounded-2xl bg-zinc-950 border border-zinc-800 p-6 space-y-4 shadow-2xl">
-              <h3 className="font-bold text-base text-white">Edit Album</h3>
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto overscroll-contain">
+            <div className="max-w-md w-full max-h-[90vh] flex flex-col rounded-2xl bg-zinc-950 border border-zinc-800 p-6 gap-4 shadow-2xl overflow-hidden">
+              <h3 className="font-bold text-base text-white shrink-0">Edit Album</h3>
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();

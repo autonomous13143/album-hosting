@@ -258,6 +258,15 @@ function ProfileContent() {
   };
 
   useEffect(() => {
+    if (!editAlbumModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [editAlbumModalOpen]);
+
+  useEffect(() => {
     if (activeTab !== 'chat') return;
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -1557,7 +1566,7 @@ function ProfileContent() {
                   </span>
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-2">
+                <div className="sticky bottom-0 bg-zinc-950 flex items-center justify-end gap-2 pt-3 pb-1 border-t border-zinc-800/80">
                   <button
                     type="button"
                     onClick={() => setEditProfileOpen(false)}
@@ -1580,9 +1589,9 @@ function ProfileContent() {
 
         {/* Edit Album Modal (Strictly re-editing metadata; NO new media uploads allowed) */}
         {editAlbumModalOpen && editingAlbum && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="max-w-md w-full rounded-3xl bg-zinc-950 border border-zinc-800 p-6 space-y-4 shadow-2xl">
-              <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto overscroll-contain">
+            <div className="max-w-md w-full max-h-[90vh] flex flex-col rounded-3xl bg-zinc-950 border border-zinc-800 p-6 gap-4 shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between border-b border-zinc-800 pb-3 shrink-0">
                 <div className="flex items-center gap-2">
                   <Settings className="w-5 h-5 text-violet-400" />
                   <h3 className="font-bold text-base text-white">Edit Album Details</h3>
@@ -1602,7 +1611,7 @@ function ProfileContent() {
                 </div>
               )}
 
-              <form onSubmit={handleSaveAlbumEdit} className="space-y-4 text-xs">
+              <form onSubmit={handleSaveAlbumEdit} className="flex-1 min-h-0 overflow-y-auto overscroll-contain pr-1 space-y-4 text-xs">
                 {/* Locked Album Title Display */}
                 <div className="p-3 rounded-xl bg-zinc-900 border border-zinc-800 space-y-1">
                   <div className="flex items-center justify-between">
@@ -1778,7 +1787,7 @@ function ProfileContent() {
                   Album title and visibility cannot be modified after publication. You can delete uploaded photos or videos 1-by-1, but cannot add new items.
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-2">
+                <div className="sticky bottom-0 bg-zinc-950 flex items-center justify-end gap-2 pt-3 pb-1 border-t border-zinc-800/80">
                   <button
                     type="button"
                     onClick={() => setEditAlbumModalOpen(false)}

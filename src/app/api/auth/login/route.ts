@@ -2,8 +2,13 @@ import { NextResponse } from 'next/server';
 import { db, ensureDbInitialized } from '@/db';
 import { users } from '@/db/schema';
 import { eq, or } from 'drizzle-orm';
+import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
 import { verifyPassword, createSessionToken, COOKIE_NAME, getClientIp, shouldUseSecureCookie } from '@/lib/auth';
 import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
+
+// Valid bcrypt hash generated once at module load for timing equalization on missing users
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10);
 
 export async function POST(request: Request) {
   try {
@@ -34,8 +39,7 @@ export async function POST(request: Request) {
       .limit(1);
 
     if (foundUsers.length === 0) {
-      // Constant-ish work when user doesn't exist to reduce timing enumeration
-      await verifyPassword(password, '$2b$10$CwTycUXWue0Thq9StjUM0uJ8lK1o1nK2nN3o4p5q6r7s8t9u0v1w2');
+      await verifyPassword(password, DUMMY_PASSWORD_HASH);
       return NextResponse.json({ error: 'Invalid credentials.' }, { status: 401 });
     }
 

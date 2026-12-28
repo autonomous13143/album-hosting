@@ -1193,32 +1193,43 @@ export default function UploadPage() {
     );
 
     try {
-      const assetIds: string[] = [];
+      const assetIds: string[] = new Array(currentQueue.length);
+      let completedCount = 0;
+      let nextIndex = 0;
+      const concurrency = Math.min(3, currentQueue.length);
 
-      // Step 1: Sequential resilient upload (skipping items already completed)
-      for (let i = 0; i < currentQueue.length; i++) {
-        const latestItem = queueRef.current[i] || currentQueue[i];
-        if (latestItem.status === 'completed' && latestItem.assetId) {
-          assetIds.push(latestItem.assetId);
-          setOverallProgress(Math.round(((i + 1) / currentQueue.length) * 85));
-          continue;
+      // Step 1: Bounded parallel resilient upload (3 concurrent files, sequential chunks per file)
+      const runWorker = async () => {
+        while (true) {
+          const i = nextIndex++;
+          if (i >= currentQueue.length) return;
+
+          const latestItem = queueRef.current[i] || currentQueue[i];
+          if (latestItem.status === 'completed' && latestItem.assetId) {
+            assetIds[i] = latestItem.assetId;
+            completedCount += 1;
+            setOverallProgress(Math.round((completedCount / currentQueue.length) * 85));
+            continue;
+          }
+
+          setQueue((prev) =>
+            prev.map((q) => (q.id === latestItem.id ? { ...q, status: 'uploading', errorMessage: undefined } : q))
+          );
+
+          setUploadProgressText(`Uploading ${completedCount + 1} of ${currentQueue.length}: ${latestItem.displayName}`);
+
+          const assetId =
+            latestItem.sourceType === 'upload'
+              ? await uploadSingleFile(latestItem, title.trim(), i + 1)
+              : await uploadExternalItem(latestItem);
+          assetIds[i] = assetId;
+          completedCount += 1;
+
+          setOverallProgress(Math.round((completedCount / currentQueue.length) * 85));
         }
+      };
 
-        setQueue((prev) =>
-          prev.map((q) => (q.id === latestItem.id ? { ...q, status: 'uploading', errorMessage: undefined } : q))
-        );
-
-        setUploadProgressText(`Processing item ${i + 1} of ${currentQueue.length}: ${latestItem.displayName}`);
-
-        const assetId =
-          latestItem.sourceType === 'upload'
-            ? await uploadSingleFile(latestItem, title.trim(), i + 1)
-            : await uploadExternalItem(latestItem);
-        assetIds.push(assetId);
-
-        const currentOverall = Math.round(((i + 1) / currentQueue.length) * 85);
-        setOverallProgress(currentOverall);
-      }
+      await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
 
       // Step 2: Create Album only after 100% of files have uploaded cleanly
       setOverallProgress(90);
@@ -1371,9 +1382,9 @@ export default function UploadPage() {
         )}
 
         {/* Two-Column Studio Layout */}
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-[1fr_370px] gap-4 lg:gap-5 items-start">
+        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_370px] gap-4 lg:gap-5 items-start">
           {/* LEFT COLUMN: Media Source Card */}
-          <div className="rounded-2xl bg-[#121216] border border-zinc-800/80 p-3.5 sm:p-4 space-y-2.5 shadow-xl">
+          <div className="min-w-0 rounded-2xl bg-[#121216] border border-zinc-800/80 p-3.5 sm:p-4 space-y-2.5 shadow-xl">
             <div className="flex items-center justify-between gap-2">
               {/* Sliding Toggle: Direct Upload vs Embedded Upload */}
               <div
@@ -1570,17 +1581,23 @@ export default function UploadPage() {
             )}
 
             {uploading && (
-              <div className="p-3.5 rounded-xl bg-[#0d0d11] border border-pink-500/40 space-y-2 shadow-[0_0_24px_rgba(236,72,153,0.15)]">
+              <div className="p-3.5 rounded-2xl bg-[#0d0d11] border border-cyan-500/30 space-y-2.5 shadow-[0_0_28px_rgba(6,182,212,0.12)]">
                 <div className="flex items-center justify-between text-xs gap-2">
-                  <span className="font-bold text-pink-300 truncate">{uploadProgressText}</span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="relative flex h-2.5 w-2.5 shrink-0">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-400" />
+                    </span>
+                    <span className="font-bold text-cyan-200 truncate">{uploadProgressText}</span>
+                  </div>
                   <span className="font-mono text-white font-bold shrink-0">{overallProgress}%</span>
                 </div>
-                <div className="relative w-full h-3 rounded-full bg-zinc-800/90 overflow-hidden">
+                <div className="relative w-full h-2.5 rounded-full bg-zinc-800/90 overflow-hidden">
                   <div
-                    className="relative h-full rounded-full bg-gradient-to-r from-[#ec4899] via-fuchsia-400 to-violet-500 transition-all duration-300 ease-out overflow-hidden"
+                    className="relative h-full rounded-full upload-aurora-bar transition-[width] duration-300 ease-out overflow-hidden"
                     style={{ width: `${overallProgress}%` }}
                   >
-                    <div className="absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/35 to-transparent upload-fill-shimmer" />
+                    <div className="absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/30 to-transparent upload-fill-shimmer" />
                   </div>
                 </div>
               </div>
@@ -1609,7 +1626,7 @@ export default function UploadPage() {
                     return (
                       <div
                         key={item.id}
-                        className="group relative flex flex-col rounded-xl bg-[#0d0d11] border border-zinc-800 hover:border-zinc-700 overflow-hidden transition-all"
+                        className="group relative min-w-0 flex flex-col rounded-xl bg-[#0d0d11] border border-zinc-800 hover:border-zinc-700 overflow-hidden transition-colors"
                       >
                         {/* Thumbnail Preview */}
                         <div className="relative aspect-square bg-black overflow-hidden">
@@ -1672,17 +1689,50 @@ export default function UploadPage() {
                             </span>
                           )}
 
-                          {/* Liquid Filling Animation Overlay while Uploading */}
+                          {/* Creative Orbital Progress Ring Overlay while Uploading */}
                           {item.status === 'uploading' && (
-                            <div className="absolute inset-0 bg-black/45 pointer-events-none z-20 flex items-center justify-center">
-                              <div
-                                className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-[#ec4899]/75 via-pink-500/55 to-fuchsia-400/40 border-t-2 border-pink-300 shadow-[0_-4px_16px_rgba(236,72,153,0.75)] transition-all duration-200 ease-out overflow-hidden"
-                                style={{ height: `${pct}%` }}
-                              >
-                                <div className="absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent upload-fill-shimmer" />
+                            <div className="absolute inset-0 bg-zinc-950/75 backdrop-blur-[3px] pointer-events-none z-20 flex flex-col items-center justify-center gap-1">
+                              <div className="relative w-11 h-11 sm:w-12 sm:h-12 flex items-center justify-center shrink-0">
+                                {/* Orbiting halo ring */}
+                                <div className="absolute inset-0 rounded-full border border-cyan-400/25 upload-orbit-spin">
+                                  <span className="absolute -top-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-cyan-300 shadow-[0_0_8px_rgba(34,211,238,0.95)]" />
+                                </div>
+                                {/* SVG progress arc */}
+                                <svg className="w-10 h-10 sm:w-11 sm:h-11 -rotate-90" viewBox="0 0 44 44">
+                                  <circle
+                                    cx="22"
+                                    cy="22"
+                                    r="18"
+                                    fill="none"
+                                    stroke="rgba(255,255,255,0.12)"
+                                    strokeWidth="3.2"
+                                  />
+                                  <circle
+                                    cx="22"
+                                    cy="22"
+                                    r="18"
+                                    fill="none"
+                                    stroke={`url(#uploadRingGrad-${item.id})`}
+                                    strokeWidth="3.2"
+                                    strokeLinecap="round"
+                                    strokeDasharray={113.1}
+                                    strokeDashoffset={113.1 - (113.1 * Math.min(100, Math.max(0, pct))) / 100}
+                                    className="transition-[stroke-dashoffset] duration-200 ease-out"
+                                  />
+                                  <defs>
+                                    <linearGradient id={`uploadRingGrad-${item.id}`} x1="0%" y1="0%" x2="100%" y2="100%">
+                                      <stop offset="0%" stopColor="#22d3ee" />
+                                      <stop offset="55%" stopColor="#a78bfa" />
+                                      <stop offset="100%" stopColor="#34d399" />
+                                    </linearGradient>
+                                  </defs>
+                                </svg>
+                                <span className="absolute text-[10px] font-mono font-black text-white">
+                                  {pct}%
+                                </span>
                               </div>
-                              <span className="relative z-10 px-2 py-0.5 rounded-full bg-black/75 border border-pink-400/50 text-[11px] font-mono font-black text-white shadow-lg">
-                                {pct}%
+                              <span className="text-[9px] font-bold uppercase tracking-wider text-cyan-200/90">
+                                {pct >= 95 ? 'Finalizing' : 'Syncing'}
                               </span>
                             </div>
                           )}
@@ -1705,12 +1755,12 @@ export default function UploadPage() {
 
                           <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden">
                             <div
-                              className={`h-full transition-all duration-200 ${
+                              className={`h-full transition-[width] duration-200 ${
                                 item.status === 'error'
                                   ? 'bg-pink-500'
                                   : item.status === 'completed'
                                   ? 'bg-emerald-500'
-                                  : 'bg-[#ec4899]'
+                                  : 'upload-aurora-bar'
                               }`}
                               style={{ width: `${pct}%` }}
                             />
@@ -1726,7 +1776,7 @@ export default function UploadPage() {
                                   : item.status === 'completed'
                                   ? 'text-emerald-400'
                                   : item.status === 'uploading'
-                                  ? 'text-pink-300'
+                                  ? 'text-cyan-300'
                                   : 'text-zinc-500'
                               }`}
                               title={item.errorMessage || undefined}
@@ -1767,7 +1817,7 @@ export default function UploadPage() {
           </div>
 
           {/* RIGHT COLUMN: ALBUM DETAILS Card */}
-          <div className="rounded-2xl bg-[#121216] border border-zinc-800/80 p-4 space-y-3 shadow-xl">
+          <div className="min-w-0 rounded-2xl bg-[#121216] border border-zinc-800/80 p-4 space-y-3 shadow-xl">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-black text-pink-400 uppercase tracking-widest">
                 ALBUM DETAILS
@@ -2161,11 +2211,19 @@ export default function UploadPage() {
             <button
               type="submit"
               disabled={uploading || queue.length === 0}
-              className="relative overflow-hidden w-full py-3.5 rounded-xl bg-zinc-900 border border-pink-500/40 disabled:opacity-40 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-pink-950/50 transition-all cursor-pointer disabled:cursor-not-allowed"
+              className={`relative overflow-hidden w-full py-3.5 rounded-xl bg-zinc-900 border disabled:opacity-40 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                uploading
+                  ? 'border-cyan-500/40 shadow-cyan-950/40'
+                  : 'border-pink-500/40 shadow-pink-950/50'
+              }`}
             >
               <span
                 aria-hidden="true"
-                className="absolute inset-y-0 left-0 bg-gradient-to-r from-[#ec4899] via-fuchsia-500 to-violet-500 transition-all duration-300 ease-out"
+                className={`absolute inset-y-0 left-0 transition-[width] duration-300 ease-out ${
+                  uploading
+                    ? 'upload-aurora-bar'
+                    : 'bg-gradient-to-r from-[#ec4899] via-fuchsia-500 to-violet-500'
+                }`}
                 style={{ width: uploading ? `${overallProgress}%` : '100%' }}
               >
                 {uploading && (

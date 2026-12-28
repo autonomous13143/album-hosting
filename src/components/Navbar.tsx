@@ -10,6 +10,7 @@ import {
   Shuffle,
   Film,
   Search,
+  ScanSearch,
   ShieldCheck,
   ShieldAlert,
   User,
@@ -273,36 +274,60 @@ export default function Navbar() {
                 <span>Reels</span>
               </Link>
 
-              {/* 5. Search Button or Form */}
+              {/* 5. Search Bar with Visual Image Search Icon */}
               {searchOpen ? (
                 <form onSubmit={handleSearchSubmit} className="relative flex items-center mx-1">
                   <input
                     type="text"
                     autoFocus
-                    placeholder="Search albums..."
+                    placeholder="Search albums, tags..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-40 lg:w-52 pl-8 pr-7 py-1 rounded-full bg-zinc-900 border border-pink-500/60 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:ring-1 focus:ring-pink-500 transition-all font-medium"
+                    className="w-56 lg:w-72 pl-8 pr-14 py-1.5 rounded-full bg-zinc-900 border border-pink-500/60 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:ring-1 focus:ring-pink-500 transition-all font-medium"
                   />
                   <Search className="w-3.5 h-3.5 text-pink-400 absolute left-2.5 pointer-events-none" />
+                  <Link
+                    href="/search"
+                    onClick={() => setSearchOpen(false)}
+                    className="absolute right-7 p-1 rounded-full text-zinc-400 hover:text-pink-400 hover:bg-white/10 transition-colors"
+                    title="Search by image"
+                    aria-label="Search by image"
+                  >
+                    <ScanSearch className="w-3.5 h-3.5" />
+                  </Link>
                   <button
                     type="button"
                     onClick={() => setSearchOpen(false)}
                     className="absolute right-2 text-white/70 hover:text-white text-xs cursor-pointer"
+                    aria-label="Close search"
                   >
                     ✕
                   </button>
                 </form>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => setSearchOpen(true)}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold text-zinc-400 hover:text-white hover:bg-zinc-800/50 transition-all cursor-pointer"
-                  title="Search Album Hosting"
-                >
-                  <Search className="w-3.5 h-3.5" />
-                  <span>Search</span>
-                </button>
+                <div className="flex items-center rounded-full bg-white/[0.04] border border-white/10 pl-3 pr-1 py-0.5 ml-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSearchOpen(true)}
+                    className="flex items-center gap-1.5 pr-2.5 py-1 text-xs font-semibold text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                    title="Search albums and tags"
+                  >
+                    <Search className="w-3.5 h-3.5 text-zinc-400" />
+                    <span className="lg:pr-6">Search...</span>
+                  </button>
+                  <Link
+                    href="/search"
+                    className={`p-1.5 rounded-full transition-colors cursor-pointer ${
+                      pathname === '/search'
+                        ? 'bg-pink-500/20 text-pink-400'
+                        : 'text-zinc-400 hover:text-pink-400 hover:bg-white/10'
+                    }`}
+                    title="Search by image"
+                    aria-label="Search by image"
+                  >
+                    <ScanSearch className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
               )}
             </nav>
 
@@ -481,18 +506,28 @@ export default function Navbar() {
                 placeholder="Search albums, tags..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-8 py-2 rounded-xl bg-[#121216] border border-pink-500/50 text-xs text-white placeholder:text-zinc-500 outline-none focus:ring-1 focus:ring-pink-500 font-medium"
+                className="w-full pl-9 pr-16 py-2.5 rounded-xl bg-[#121216] border border-pink-500/50 text-xs text-white placeholder:text-zinc-500 outline-none focus:ring-1 focus:ring-pink-500 font-medium"
               />
               <Search className="w-4 h-4 text-pink-400 absolute left-3 pointer-events-none" />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-3 text-white/60 hover:text-white text-xs cursor-pointer"
+                  className="absolute right-10 text-white/60 hover:text-white text-xs cursor-pointer"
+                  aria-label="Clear search"
                 >
                   ✕
                 </button>
               )}
+              <Link
+                href="/search"
+                onClick={() => setMobileSearchOpen(false)}
+                className="absolute right-2.5 p-1 rounded-lg text-zinc-400 hover:text-pink-400 hover:bg-white/10 transition-colors"
+                title="Search by image"
+                aria-label="Search by image"
+              >
+                <ScanSearch className="w-4 h-4" />
+              </Link>
             </form>
           </div>
         )}

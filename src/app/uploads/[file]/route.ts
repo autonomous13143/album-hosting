@@ -11,6 +11,7 @@ import { canViewRestrictedAlbum, getAlbumRestriction, getMediaRestrictionModerat
 import { getCached, setCached } from '@/lib/cache';
 import { checkRateLimitAsync, createRateLimitResponse, isAllowedMediaReferer } from '@/lib/ratelimit';
 import { getConfiguredSiteUrl } from '@/lib/seo';
+import { getSiteSettings } from '@/lib/site-settings';
 
 const STREAM_HIGH_WATER_MARK = 64 * 1024;
 
@@ -91,6 +92,18 @@ export async function GET(
 
   if (!isAllowedMediaReferer(request, name, getConfiguredSiteUrl())) {
     return new Response('Forbidden', { status: 403 });
+  }
+
+  // Block opening raw media files directly in a standalone browser tab when downloads are disabled
+  const secFetchDest = (request.headers.get('sec-fetch-dest') || '').toLowerCase();
+  if (secFetchDest === 'document') {
+    const settings = await getSiteSettings().catch(() => null);
+    if (settings?.disableDownloads) {
+      return new Response('Direct media viewing and downloads are disabled by administrator.', {
+        status: 403,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'private, no-store' },
+      });
+    }
   }
 
   const aclCacheKey = `uploads-acl:${name}`;
@@ -274,6 +287,7 @@ export async function GET(
     'Accept-Ranges': 'bytes',
     'X-Content-Type-Options': 'nosniff',
     'Content-Disposition': 'inline',
+    Vary: 'Sec-Fetch-Dest',
     ETag: etag,
     'Cache-Control': isPublicCacheable
       ? 'public, max-age=86400, stale-while-revalidate=604800'

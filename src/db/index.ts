@@ -12,7 +12,7 @@ export const isPostgresDb = dbUrl.startsWith('postgres://') || dbUrl.startsWith(
 export const pgPool: Pool | null = isPostgresDb
   ? new Pool({
       connectionString: dbUrl,
-      max: Math.max(1, Number(process.env.PG_POOL_MAX) || 25),
+      max: Math.max(1, Number(process.env.PG_POOL_MAX) || 10),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
     })

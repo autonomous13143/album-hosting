@@ -130,7 +130,7 @@ const _reports = sqliteTable('reports', {
 const _moderationLogs = sqliteTable('moderation_logs', {
   id: text('id').primaryKey(),
   entityId: text('entity_id').notNull(),
-  entityType: text('entity_type', { enum: ['post', 'album', 'media'] }).notNull(),
+  entityType: text('entity_type', { enum: ['post', 'album', 'media', 'user'] }).notNull(),
   moderatorId: text('moderator_id').notNull().references(() => _users.id),
   action: text('action', { enum: ['approve', 'reject', 'restrict', 'restore', 'delete'] }).notNull(),
   reason: text('reason'),
