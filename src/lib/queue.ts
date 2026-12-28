@@ -3,7 +3,15 @@ import { Queue } from 'bullmq';
 export type MediaJobPayload =
   | { type: 'scan-staging-album'; albumId: string; userId?: string | null }
   | { type: 'embed-album'; albumId: string }
-  | { type: 'purge-r2-keys'; keys: string[] };
+  | { type: 'purge-r2-keys'; keys: string[] }
+  | {
+      type: 'verify-r2-asset';
+      assetId: string;
+      objectKey: string;
+      mediaType: 'image' | 'video';
+      userId?: string | null;
+      ipAddress?: string | null;
+    };
 
 let mediaQueue: Queue<MediaJobPayload> | null = null;
 

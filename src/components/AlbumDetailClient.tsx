@@ -564,28 +564,32 @@ export default function AlbumDetailClient({
     }
   };
 
-  // Moderator / Admin Action Handlers
+  // Moderator / Admin Action Handlers (Optimistic UI with automatic rollback)
   const handleModRestrict = async () => {
+    const prevAlbum = album;
     setIsProcessingAction(true);
     setActionSuccessMessage(null);
     try {
       if (restrictTargetMediaIds && restrictTargetMediaIds.length > 0) {
+        const targetIds = [...restrictTargetMediaIds];
+        const targetSet = new Set(targetIds);
         const targetAction = restrictActionOverride || 'restrict';
-        const res = await fetch('/api/moderation', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            entityType: 'media',
-            mediaIds: restrictTargetMediaIds,
-            action: targetAction,
-            reason: selectedReason,
-            description: restrictDescription.trim() || undefined,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          await alertDialog({ title: 'Moderation Error', message: data.error || 'Failed to update media moderation state.', tone: 'error' });
-          return;
+        const nextRestricted = targetAction !== 'restore';
+        const nextNotes = nextRestricted
+          ? [selectedReason, restrictDescription.trim()].filter(Boolean).join(' - ')
+          : null;
+
+        // Optimistically update media restriction badges immediately
+        if (prevAlbum) {
+          setAlbum({
+            ...prevAlbum,
+            items: prevAlbum.items.map((it) => ({
+              ...it,
+              media: it.media.map((m) =>
+                targetSet.has(m.id) ? { ...m, isRestricted: nextRestricted, restrictionNotes: nextNotes } : m
+              ),
+            })),
+          });
         }
         setShowRestrictModal(false);
         setRestrictDescription('');
@@ -594,8 +598,30 @@ export default function AlbumDetailClient({
         setSelectedMediaIds([]);
         setSelectionMode(false);
         setActionSuccessMessage(
+          `${targetAction === 'restore' ? 'Unrestricted' : 'Restricted'} ${targetIds.length} media item(s).`
+        );
+
+        const res = await fetch('/api/moderation', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            entityType: 'media',
+            mediaIds: targetIds,
+            action: targetAction,
+            reason: selectedReason,
+            description: restrictDescription.trim() || undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          if (prevAlbum) setAlbum(prevAlbum);
+          setActionSuccessMessage(null);
+          await alertDialog({ title: 'Moderation Error', message: data.error || 'Failed to update media moderation state.', tone: 'error' });
+          return;
+        }
+        setActionSuccessMessage(
           data.message ||
-            `${targetAction === 'restore' ? 'Unrestricted' : 'Restricted'} ${restrictTargetMediaIds.length} media item(s).`
+            `${targetAction === 'restore' ? 'Unrestricted' : 'Restricted'} ${targetIds.length} media item(s).`
         );
         fetchAlbum();
         return;
@@ -603,6 +629,21 @@ export default function AlbumDetailClient({
 
       const isRestricted = album?.status === 'restricted';
       const action = isRestricted ? 'restore' : 'restrict';
+      const nextStatus = isRestricted ? 'approved' : 'restricted';
+
+      // Optimistically update album restriction banner immediately
+      if (prevAlbum) {
+        setAlbum({
+          ...prevAlbum,
+          status: nextStatus,
+          restrictedReason: isRestricted ? null : [selectedReason, restrictDescription.trim()].filter(Boolean).join(' - '),
+        });
+      }
+      setShowRestrictModal(false);
+      setRestrictDescription('');
+      setActionSuccessMessage(
+        isRestricted ? 'Album restored & approved for discovery.' : 'Album restricted and frozen from public feeds.'
+      );
 
       const res = await fetch('/api/moderation', {
         method: 'POST',
@@ -618,15 +659,12 @@ export default function AlbumDetailClient({
 
       const data = await res.json();
       if (!res.ok) {
+        if (prevAlbum) setAlbum(prevAlbum);
+        setActionSuccessMessage(null);
         await alertDialog({ title: 'Moderation Error', message: data.error || 'Failed to update moderation state.', tone: 'error' });
         return;
       }
 
-      setShowRestrictModal(false);
-      setRestrictDescription('');
-      setActionSuccessMessage(
-        isRestricted ? 'Album restored & approved for discovery.' : 'Album restricted and frozen from public feeds.'
-      );
       fetchAlbum();
     } catch {
       await alertDialog({ title: 'Network Error', message: 'Network error while applying moderation action.', tone: 'error' });
@@ -1142,9 +1180,9 @@ export default function AlbumDetailClient({
           <div className="flex items-center gap-1.5 pt-2 border-t border-white/10 overflow-x-auto no-scrollbar sm:flex-wrap">
             <button
               onClick={handleLikeToggle}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition-all cursor-pointer border shrink-0 whitespace-nowrap ${
+              className={`tap-bounce px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition-all cursor-pointer border shrink-0 whitespace-nowrap ${
                 liked
-                  ? 'bg-[#ec4899] text-white border-pink-400/50 shadow-sm'
+                  ? 'tap-bounce-pop bg-[#ec4899] text-white border-pink-400/50 shadow-sm'
                   : 'bg-white/[0.05] hover:bg-white/10 text-zinc-200 border-white/10'
               }`}
               title={liked ? 'Liked this album' : 'Like this album'}
@@ -1174,9 +1212,9 @@ export default function AlbumDetailClient({
             <button
               onClick={handleSaveToggle}
               disabled={saving}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition-all cursor-pointer border shrink-0 whitespace-nowrap ${
+              className={`tap-bounce px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition-all cursor-pointer border shrink-0 whitespace-nowrap ${
                 saved
-                  ? 'bg-pink-500/20 text-pink-300 border-pink-500/40'
+                  ? 'tap-bounce-pop bg-pink-500/20 text-pink-300 border-pink-500/40'
                   : 'bg-white/[0.05] hover:bg-white/10 text-zinc-200 border-white/10'
               }`}
             >
@@ -1186,7 +1224,7 @@ export default function AlbumDetailClient({
 
             {!downloadsDisabled && (
               <a
-                href={`/api/albums/${id}/download${pinInput ? `?pin=${encodeURIComponent(pinInput)}` : ''}`}
+                href={`/api/albums/${id}/download`}
                 download
                 className="px-2.5 py-1 rounded-full bg-white/[0.05] hover:bg-[#ec4899] text-zinc-200 hover:text-white border border-white/10 text-[11px] font-bold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                 title="Download entire album as ZIP"
@@ -1352,7 +1390,7 @@ export default function AlbumDetailClient({
                   {!downloadsDisabled && !(selectionMode && isModViewer) && media.sourceType !== 'embed' && (
                     <div className="absolute top-2 right-2 z-20">
                       <a
-                        href={`/api/albums/${id}/download?mediaId=${media.id}${pinInput ? `&pin=${encodeURIComponent(pinInput)}` : ''}`}
+                        href={`/api/albums/${id}/download?mediaId=${media.id}`}
                         download
                         onClick={(e) => e.stopPropagation()}
                         className="p-1.5 rounded-full bg-black/50 backdrop-blur-md border border-white/10 hover:bg-pink-600 text-white shadow transition-colors inline-flex items-center justify-center"
@@ -1496,7 +1534,7 @@ export default function AlbumDetailClient({
                       )}
                       {!downloadsDisabled && !(selectionMode && isModViewer) && media.sourceType !== 'embed' && (
                         <a
-                          href={`/api/albums/${id}/download?mediaId=${media.id}${pinInput ? `&pin=${encodeURIComponent(pinInput)}` : ''}`}
+                          href={`/api/albums/${id}/download?mediaId=${media.id}`}
                           download
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-pink-600 border border-zinc-800 text-xs font-semibold text-white transition-colors"
                           title={`Download ${media.mediaType}`}

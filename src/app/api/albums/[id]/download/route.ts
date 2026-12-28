@@ -97,7 +97,7 @@ export async function GET(request: Request, { params }: RouteParams) {
     const { id } = await params;
     const user = await getCurrentUser();
     const { searchParams } = new URL(request.url);
-    const pin = searchParams.get('pin') || request.headers.get('x-album-pin');
+    const pin = request.headers.get('x-album-pin');
     const mediaId = searchParams.get('mediaId');
 
     const albumResults = await db

@@ -28,15 +28,16 @@ if (typeof setInterval !== 'undefined') {
   }
 }
 
-export type RateLimitType = 'api' | 'auth' | 'upload' | 'dmca' | 'chat' | 'media' | 'search_image';
+export type RateLimitType = 'api' | 'auth' | 'upload' | 'upload_chunk' | 'dmca' | 'chat' | 'media' | 'search_image';
 
 const LIMITS: Record<RateLimitType, { max: number; windowMs: number }> = {
-  api: { max: 300, windowMs: 60_000 },      // 300 requests/min accommodates heavy browsing & shared NAT IPs
-  media: { max: 300, windowMs: 60_000 },    // 300 requests/min accommodates gallery grids & video Range chunks
-  auth: { max: 15, windowMs: 60_000 },      // 15 requests/min for login/register (brute-force defense)
-  upload: { max: 120, windowMs: 60_000 },   // Allows large multi-file albums while limiting cheap request floods.
-  dmca: { max: 25, windowMs: 60_000 },      // 25 statutory actions/min
-  chat: { max: 40, windowMs: 60_000 },      // 40 messages/min
+  api: { max: 300, windowMs: 60_000 },         // 300 requests/min accommodates heavy browsing & shared NAT IPs
+  media: { max: 300, windowMs: 60_000 },       // 300 requests/min accommodates gallery grids & video Range chunks
+  auth: { max: 15, windowMs: 60_000 },         // 15 requests/min for login/register (brute-force defense)
+  upload: { max: 600, windowMs: 60_000 },      // 600 init/finalize/single-shot requests/min supports 200-file albums on fast links
+  upload_chunk: { max: 1500, windowMs: 60_000 }, // 1500 chunk PUTs/min prevents 429 stalls on multi-video/200-file uploads
+  dmca: { max: 25, windowMs: 60_000 },         // 25 statutory actions/min
+  chat: { max: 40, windowMs: 60_000 },         // 40 messages/min
   search_image: { max: 15, windowMs: 60_000 }, // 15 visual searches/min (protects CPU ONNX embed-service)
 };
 
@@ -163,7 +164,7 @@ export function checkRateLimit(request: Request, type: RateLimitType = 'api'): R
   const isAggressiveScraper =
     !isSearchEngineBot(userAgent) &&
     DISALLOWED_SCRAPER_BOTS.some((bot) => userAgent.includes(bot));
-  if (isAggressiveScraper && (type === 'upload' || type === 'auth' || type === 'dmca' || type === 'api' || type === 'media' || type === 'search_image')) {
+  if (isAggressiveScraper && (type === 'upload' || type === 'upload_chunk' || type === 'auth' || type === 'dmca' || type === 'api' || type === 'media' || type === 'search_image')) {
     return {
       success: false,
       limit: 0,
@@ -240,7 +241,7 @@ export async function checkRateLimitAsync(
   const isAggressiveScraper =
     !isSearchEngineBot(userAgent) &&
     DISALLOWED_SCRAPER_BOTS.some((bot) => userAgent.includes(bot));
-  if (isAggressiveScraper && (type === 'upload' || type === 'auth' || type === 'dmca' || type === 'api' || type === 'media' || type === 'search_image')) {
+  if (isAggressiveScraper && (type === 'upload' || type === 'upload_chunk' || type === 'auth' || type === 'dmca' || type === 'api' || type === 'media' || type === 'search_image')) {
     return {
       success: false,
       limit: 0,

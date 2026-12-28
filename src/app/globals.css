@@ -56,6 +56,61 @@ html:not(.light) :where(a, button):hover { filter: brightness(1.08); }
   animation: uploadFillShimmer 1.4s ease-in-out infinite;
 }
 
+@keyframes uploadOrbitSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.upload-orbit-spin {
+  animation: uploadOrbitSpin 1.35s linear infinite;
+}
+
+@keyframes uploadAuroraFlow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.upload-aurora-bar {
+  background: linear-gradient(90deg, #06b6d4, #8b5cf6, #10b981, #38bdf8, #8b5cf6);
+  background-size: 240% 100%;
+  animation: uploadAuroraFlow 2.4s ease infinite;
+}
+
+@keyframes tapPopBounce {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(0.88);
+  }
+  70% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.tap-bounce {
+  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.tap-bounce:active {
+  transform: scale(0.9);
+}
+
+.tap-bounce-pop {
+  animation: tapPopBounce 340ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
 ::-webkit-scrollbar-thumb:hover {
   background: #ec4899;
 }

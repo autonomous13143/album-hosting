@@ -311,7 +311,13 @@ export async function registerBlockedFingerprint(input: {
   return withRegisterFingerprintLock(async () => {
     await ensureDbInitialized();
     const now = new Date();
-    const expiresAt = input.expiresAt ?? new Date(now.getTime() + FINGERPRINT_TTL_MS);
+    const isPermanentCategory = input.category === 'non_consensual' || input.category === 'csam_illegal';
+    const expiresAt =
+      input.expiresAt !== undefined
+        ? input.expiresAt
+        : isPermanentCategory
+        ? null
+        : new Date(now.getTime() + FINGERPRINT_TTL_MS);
     const sha256 = input.sha256 ? input.sha256.toLowerCase() : null;
     const perceptualHash = input.perceptualHash || null;
     const externalUrlHash = input.externalUrl ? hashCanonicalUrl(input.externalUrl) : null;
@@ -405,7 +411,7 @@ export async function registerBlockedFingerprint(input: {
           sourceTicketId: input.sourceTicketId || null,
           sourceReportId: input.sourceReportId || null,
           createdAt: now.toISOString(),
-          expiresAt: expiresAt.toISOString(),
+          expiresAt: expiresAt ? expiresAt.toISOString() : null,
         }),
         'utf8'
       );

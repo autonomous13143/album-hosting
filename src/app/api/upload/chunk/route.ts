@@ -13,7 +13,7 @@ import {
 
 export async function PUT(request: Request) {
   try {
-    const rateCheck = await checkRateLimitAsync(request, 'upload');
+    const rateCheck = await checkRateLimitAsync(request, 'upload_chunk');
     if (!rateCheck.success) {
       return createRateLimitResponse(rateCheck);
     }

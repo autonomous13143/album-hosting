@@ -3,7 +3,8 @@ import { collectUserFiles, removeFiles } from '@/lib/purge';
 import { db, ensureDbInitialized } from '@/db';
 import { users, albums, dmcaTickets, moderationLogs, reports } from '@/db/schema';
 import { eq, desc, and, lte, inArray, count } from 'drizzle-orm';
-import { getCurrentUser, isAdmin } from '@/lib/auth';
+import crypto from 'crypto';
+import { ANONYMOUS_USER_ID, getCurrentUser, isAdmin } from '@/lib/auth';
 import { checkRateLimitAsync, createRateLimitResponse } from '@/lib/ratelimit';
 import { invalidateCachePrefix } from '@/lib/cache';
 
@@ -131,21 +132,26 @@ export async function POST(request: Request) {
       ...(process.env.ROOT_ADMIN_USERNAME ? [process.env.ROOT_ADMIN_USERNAME.trim().toLowerCase()] : []),
     ]);
     const isProtectedRoot = protectedRootUsernames.has(targetUser.username.toLowerCase());
+    const isProtectedAnonymous = targetUser.id === ANONYMOUS_USER_ID || targetUser.role === 'anonymous';
 
-    if (isProtectedRoot) {
+    if (isProtectedRoot || isProtectedAnonymous) {
       const blockedByAction =
         action === 'ban' ||
         action === 'delete' ||
-        (action === 'setRole' && role !== 'admin') ||
+        (action === 'setRole' && (isProtectedAnonymous || role !== 'admin')) ||
         (action === 'editUser' && (
-          (role && role !== 'admin') ||
+          (role && (isProtectedAnonymous ? role !== 'anonymous' : role !== 'admin')) ||
           (status && status !== 'active') ||
           (typeof username === 'string' && username.trim().toLowerCase() !== targetUser.username.toLowerCase()) ||
           (typeof newPassword === 'string' && newPassword.trim().length > 0)
         ));
       if (blockedByAction) {
         return NextResponse.json(
-          { error: `Root administrator @${targetUser.username} is protected and cannot be deleted, banned, renamed, or downgraded.` },
+          {
+            error: isProtectedAnonymous
+              ? `System account @${targetUser.username} is protected and cannot be deleted, banned, renamed, or have its role changed.`
+              : `Root administrator @${targetUser.username} is protected and cannot be deleted, banned, renamed, or downgraded.`,
+          },
           { status: 403 }
         );
       }
@@ -203,6 +209,15 @@ export async function POST(request: Request) {
         const userFiles = await collectUserFiles(targetUserId);
         await db.delete(users).where(eq(users.id, targetUserId));
         await removeFiles(userFiles);
+        await db.insert(moderationLogs).values({
+          id: crypto.randomUUID(),
+          entityId: targetUser.id,
+          entityType: 'user',
+          moderatorId: currentUser.userId,
+          action: 'delete',
+          reason: `Deleted user @${targetUser.username} | email: ${targetUser.email} | role: ${targetUser.role} | ip: ${targetUser.ipAddress || 'unknown'} | filesPurged: ${userFiles.length}`,
+          createdAt: new Date(),
+        });
         invalidateCachePrefix(`user-session:${targetUserId}`);
         invalidateCachePrefix('albums:');
         invalidateCachePrefix('reels:');
