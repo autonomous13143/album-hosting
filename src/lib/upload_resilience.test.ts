@@ -109,7 +109,7 @@ describe('Network-Resilient Chunked Uploads & Lifecycle Cleanup', () => {
     const chunk0Res = await uploadChunkPut(chunk0Req);
     expect(chunk0Res.status).toBe(200);
     const chunk0Data = await chunk0Res.json();
-    expect(chunk0Data).toEqual({ ok: true, chunkIndex: 0, uploadedCount: 1 });
+    expect(chunk0Data).toEqual({ ok: true, chunkIndex: 0 });
 
     // 3. Simulate network switch to Wi-Fi (completely different IP #2) and resume init
     const initReq2 = new Request('http://localhost/api/upload/init', {
@@ -148,7 +148,7 @@ describe('Network-Resilient Chunked Uploads & Lifecycle Cleanup', () => {
     });
     const chunk1Res = await uploadChunkPut(chunk1Req);
     expect(chunk1Res.status).toBe(200);
-    expect(await chunk1Res.json()).toEqual({ ok: true, chunkIndex: 1, uploadedCount: 2 });
+    expect(await chunk1Res.json()).toEqual({ ok: true, chunkIndex: 1 });
 
     // 5. Finalize from IP #2
     const finalizeReq = new Request('http://localhost/api/upload/finalize', {

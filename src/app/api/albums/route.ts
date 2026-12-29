@@ -256,19 +256,51 @@ export async function GET(request: Request) {
         }).from(mediaAssets).where(inArray(mediaAssets.postId, postIds));
       }
 
+      const mediaByPostId = new Map<string, MediaAssetRow[]>();
+      for (const m of media) {
+        if (!m.postId) continue;
+        const list = mediaByPostId.get(m.postId);
+        if (list) list.push(m);
+        else mediaByPostId.set(m.postId, [m]);
+      }
+
       items = dbItems.map((i) => ({
         albumId: i.albumId,
         post: i.post,
-        media: media.filter((m) => m.postId === i.post.id),
+        media: mediaByPostId.get(i.post.id) || [],
       }));
     }
 
+    const itemsByAlbumId = new Map<string, typeof items>();
+    for (const item of items) {
+      const list = itemsByAlbumId.get(item.albumId);
+      if (list) list.push(item);
+      else itemsByAlbumId.set(item.albumId, [item]);
+    }
+
     const result = albumList.map((a) => {
-      const albumMediaItems = items.filter((i) => i.albumId === a.id);
+      const albumMediaItems = itemsByAlbumId.get(a.id) || [];
       const allAssets = albumMediaItems.flatMap((i) => i.media);
       const preferredCover = a.coverMediaId ? allAssets.find((asset) => asset.id === a.coverMediaId) : null;
       const visualFallback = allAssets.find((asset) => Boolean(asset.posterPath) || asset.mediaType === 'image');
       const coverMedia = preferredCover || visualFallback || allAssets[0] || null;
+
+      // Up to 3 lightweight image/poster URLs for hover quick-peek cycling (zero video streams)
+      const previewThumbs: string[] = [];
+      const seenThumbs = new Set<string>();
+      const pushThumb = (url?: string | null) => {
+        if (!url || seenThumbs.has(url) || previewThumbs.length >= 3) return;
+        seenThumbs.add(url);
+        previewThumbs.push(url);
+      };
+      if (coverMedia) {
+        pushThumb(coverMedia.posterPath || (coverMedia.mediaType === 'image' ? coverMedia.filePath : null));
+      }
+      for (const asset of allAssets) {
+        if (previewThumbs.length >= 3) break;
+        pushThumb(asset.posterPath || (asset.mediaType === 'image' ? asset.filePath : null));
+      }
+
       const hasVideo = allAssets.some((m) => m.mediaType === 'video') || albumMediaItems.some((i) => i.post.mediaType === 'vid');
       const hasImage = allAssets.some((m) => m.mediaType === 'image') || albumMediaItems.some((i) => i.post.mediaType === 'pic');
 
@@ -286,6 +318,7 @@ export async function GET(request: Request) {
         coverMediaId: undefined,
         tags: parsedTags,
         coverMedia,
+        previewThumbs,
         mediaCount: allAssets.length,
         isLiked: likedAlbumIds.has(a.id),
         isSaved: savedAlbumIds.has(a.id),

@@ -21,6 +21,17 @@ import {
   X,
 } from 'lucide-react';
 
+import { buildAlbumPath } from '@/lib/seo';
+
+export interface LightboxUpNextAlbum {
+  id: string;
+  slug?: string | null;
+  title: string;
+  coverUrl?: string | null;
+  matchReason?: string;
+  mediaCount?: number;
+}
+
 export interface LightboxMediaItem {
   id: string;
   mediaType: 'image' | 'video' | string;
@@ -44,6 +55,7 @@ interface LightboxPreviewProps {
   onToggleSlideshow: () => void;
   canModerate?: boolean;
   onRestrictMedia?: (mediaId: string, currentlyRestricted?: boolean) => void;
+  upNextAlbum?: LightboxUpNextAlbum | null;
 }
 
 const AUTO_HIDE_MS = 4500;
@@ -75,7 +87,9 @@ export default function LightboxPreview({
   onToggleSlideshow,
   canModerate = false,
   onRestrictMedia,
+  upNextAlbum = null,
 }: LightboxPreviewProps) {
+  const [upNextDismissed, setUpNextDismissed] = useState(false);
   const current = mediaList[index];
   const isClient = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -906,6 +920,59 @@ export default function LightboxPreview({
           )}
         </button>
       </div>
+      {/* "Up Next" Auto-Queue Card on the last item */}
+      {upNextAlbum && !upNextDismissed && index === mediaList.length - 1 && (
+        <div
+          className="fixed bottom-20 sm:bottom-16 right-4 z-[120] w-64 max-w-[82vw] rounded-2xl bg-zinc-950/90 backdrop-blur-xl border border-violet-500/40 shadow-2xl p-2.5 animate-scale-in"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <span className="text-[10px] font-black uppercase tracking-wider text-violet-300">
+              Up Next
+            </span>
+            <button
+              type="button"
+              onClick={() => setUpNextDismissed(true)}
+              className="p-0.5 rounded-full text-zinc-400 hover:text-white cursor-pointer"
+              title="Dismiss"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <a
+            href={buildAlbumPath({ id: upNextAlbum.id, slug: upNextAlbum.slug })}
+            className="flex items-center gap-2.5 group rounded-xl p-1 hover:bg-white/5 transition-colors"
+          >
+            {upNextAlbum.coverUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={upNextAlbum.coverUrl}
+                alt={upNextAlbum.title}
+                className="w-12 h-14 rounded-lg object-cover shrink-0 border border-white/10"
+              />
+            ) : (
+              <div className="w-12 h-14 rounded-lg bg-zinc-900 border border-white/10 shrink-0" />
+            )}
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-xs font-bold text-white truncate group-hover:text-violet-200 transition-colors">
+                {upNextAlbum.title}
+              </p>
+              <div className="flex items-center gap-1.5 text-[10px]">
+                {upNextAlbum.matchReason && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-200 font-semibold truncate">
+                    {upNextAlbum.matchReason}
+                  </span>
+                )}
+                {typeof upNextAlbum.mediaCount === 'number' && upNextAlbum.mediaCount > 0 && (
+                  <span className="text-zinc-400 font-mono shrink-0">
+                    {upNextAlbum.mediaCount} items
+                  </span>
+                )}
+              </div>
+            </div>
+          </a>
+        </div>
+      )}
     </div>,
     document.body
   );

@@ -1,6 +1,12 @@
 'use client';
 
 import React, { useEffect, useState, useRef } from 'react';
+import {
+  clearRecentlyViewed,
+  getRecentlyViewed,
+  type RecentlyViewedAlbum,
+} from '@/lib/recently-viewed';
+import { buildAlbumPath } from '@/lib/seo';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import AlbumCard, { AlbumCardData } from '@/components/AlbumCard';
@@ -50,6 +56,11 @@ function AlbumsPageContent({
   const isSearching = Boolean(searchQuery.trim());
 
   const [discreetMode, setDiscreetMode] = useState(false);
+  const [recentAlbums, setRecentAlbums] = useState<RecentlyViewedAlbum[]>([]);
+
+  useEffect(() => {
+    queueMicrotask(() => setRecentAlbums(getRecentlyViewed()));
+  }, []);
   const [loading, setLoading] = useState(initialNewAlbums.length === 0);
   const [isMobileViewport, setIsMobileViewport] = useState(false);
 
@@ -378,6 +389,54 @@ function AlbumsPageContent({
       {/* ========================================================================= */}
       {!isSearching && currentPage === 1 && (
       <>
+      {recentAlbums.length > 0 && (
+        <section className="space-y-2 pb-1">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-black uppercase tracking-wider text-zinc-300">
+              Recently Viewed
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                clearRecentlyViewed();
+                setRecentAlbums([]);
+              }}
+              className="text-[11px] font-semibold text-zinc-500 hover:text-zinc-200 transition-colors cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+          <div className="flex gap-2.5 overflow-x-auto pb-1 scrollbar-none" style={{ scrollbarWidth: 'none' }}>
+            {recentAlbums.slice(0, 12).map((r) => (
+              <Link
+                key={r.id}
+                href={buildAlbumPath({ id: r.id, slug: r.slug })}
+                className="glass-hover shrink-0 w-40 rounded-xl bg-[#121216] border border-zinc-800/80 p-1.5 flex items-center gap-2 group"
+              >
+                {r.coverUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={r.coverUrl}
+                    alt={r.title}
+                    loading="lazy"
+                    className="w-10 h-12 rounded-lg object-cover shrink-0 border border-white/10"
+                  />
+                ) : (
+                  <div className="w-10 h-12 rounded-lg bg-zinc-900 shrink-0" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-[11px] font-bold text-white truncate group-hover:text-violet-200 transition-colors">
+                    {r.title}
+                  </p>
+                  <p className="text-[10px] text-zinc-500 truncate">
+                    {r.mediaCount} items
+                  </p>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">

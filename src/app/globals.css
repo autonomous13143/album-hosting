@@ -562,36 +562,23 @@ html.light [class*="bg-[#18181d]"]:not([data-lightbox="true"] *) {
 .glass-hover {
   position: relative;
   overflow: hidden;
-  transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1),
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
               background-color 0.22s ease,
-              border-color 0.22s ease,
+              border-color 0.24s ease,
               box-shadow 0.28s ease;
 }
 
-.glass-hover::after {
-  content: '';
-  position: absolute;
-  inset: -40% auto -40% -70%;
-  width: 55%;
-  transform: skewX(-22deg);
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18), transparent);
-  opacity: 0;
-  pointer-events: none;
-  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
-}
-
-.glass-hover:hover::after {
-  opacity: 1;
-  transform: translateX(340%) skewX(-22deg);
-}
-
 .glass-hover:hover {
-  transform: translateY(-2px) scale(1.015);
-  box-shadow: 0 14px 28px -8px rgba(236, 72, 153, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  transform: translateY(-4px);
+  border-color: rgba(167, 139, 250, 0.65);
+  box-shadow:
+    0 16px 32px -12px rgba(139, 92, 246, 0.38),
+    0 0 0 1px rgba(34, 211, 238, 0.22),
+    0 8px 20px -10px rgba(236, 72, 153, 0.26);
 }
 
 .glass-hover:active {
-  transform: translateY(0) scale(0.96);
+  transform: translateY(-1px) scale(0.985);
 }
 
 .taskbar-slide-pill {

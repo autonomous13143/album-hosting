@@ -34,7 +34,14 @@ import {
   CheckSquare,
   Unlock,
   Plus,
+  Star,
 } from 'lucide-react';
+import {
+  getFavoriteCreators,
+  isFavoriteCreator,
+  recordRecentlyViewed,
+  toggleFavoriteCreator,
+} from '@/lib/recently-viewed';
 import AlbumCard, { AlbumCardData } from '@/components/AlbumCard';
 import { MentionText } from '@/components/MentionText';
 import { MentionTextarea } from '@/components/MentionTextarea';
@@ -246,8 +253,11 @@ export default function AlbumDetailClient({
   const [submittingComment, setSubmittingComment] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
 
-  // Related Albums state
-  const [relatedAlbums, setRelatedAlbums] = useState<AlbumCardData[]>([]);
+  // Related Albums, Recommendation Mode & More from Creator state
+  const [relatedAlbums, setRelatedAlbums] = useState<Array<AlbumCardData & { matchReason?: string }>>([]);
+  const [recMode, setRecMode] = useState<'all' | 'similar' | 'likes' | 'trending'>('all');
+  const [creatorAlbums, setCreatorAlbums] = useState<AlbumCardData[]>([]);
+  const [isCreatorFav, setIsCreatorFav] = useState(false);
 
   // Moderator / Admin Controls state
   const [showRestrictModal, setShowRestrictModal] = useState(false);
@@ -347,11 +357,14 @@ export default function AlbumDetailClient({
     }
   }, [id, fetchComments, initialMediaId]);
 
-  const fetchRelated = useCallback(async () => {
+  const fetchRelated = useCallback(async (modeOverride?: 'all' | 'similar' | 'likes' | 'trending') => {
     try {
+      const mode = modeOverride ?? recMode;
       const interestParam = getTopInterestTags().join(',');
-      const qs = new URLSearchParams({ albumId: id, limit: '6' });
+      const favParam = getFavoriteCreators().join(',');
+      const qs = new URLSearchParams({ albumId: id, limit: '6', mode });
       if (interestParam) qs.set('interestTags', interestParam);
+      if (favParam) qs.set('favCreators', favParam);
       const res = await fetch(`/api/albums/recommended?${qs.toString()}`);
       const data = await res.json();
       if (res.ok) {
@@ -361,7 +374,47 @@ export default function AlbumDetailClient({
     } catch {
       // safe fallback
     }
-  }, [id]);
+  }, [id, recMode]);
+
+  const lastRecordedAlbumIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!album || lastRecordedAlbumIdRef.current === album.id) return;
+    lastRecordedAlbumIdRef.current = album.id;
+    const flatMedia = (album.items || []).flatMap((item) => item.media || []);
+    const coverCandidate =
+      flatMedia.find((m) => m.id === album.coverMediaId) ||
+      flatMedia.find((m) => Boolean(m.posterPath) || m.mediaType === 'image') ||
+      flatMedia[0];
+    recordRecentlyViewed({
+      id: album.id,
+      slug: album.slug,
+      title: album.title,
+      coverUrl: coverCandidate
+        ? coverCandidate.posterPath || (coverCandidate.mediaType === 'image' ? coverCandidate.filePath : null)
+        : null,
+      type: (album.type as 'pics_only' | 'vids_only' | 'combined') || 'combined',
+      mediaCount: flatMedia.length,
+      authorUsername: album.author.username,
+    });
+    queueMicrotask(() => setIsCreatorFav(isFavoriteCreator(album.author.id)));
+
+    if (album.author.username && album.author.username !== 'anonymous') {
+      fetch(`/api/albums?q=${encodeURIComponent(`@${album.author.username}`)}&limit=7`)
+        .then((r) => r.json())
+        .then((d) => {
+          if (Array.isArray(d.albums)) {
+            setCreatorAlbums(
+              d.albums
+                .filter((a: AlbumCardData) => a.id !== album.id && a.author?.id === album.author.id)
+                .slice(0, 6)
+            );
+          }
+        })
+        .catch(() => {});
+    } else {
+      queueMicrotask(() => setCreatorAlbums([]));
+    }
+  }, [album]);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -1157,6 +1210,24 @@ export default function AlbumDetailClient({
                   MOD
                 </span>
               )}
+              {album.author.username !== 'anonymous' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = toggleFavoriteCreator(album.author.id);
+                    setIsCreatorFav(next);
+                  }}
+                  className={`tap-bounce inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border transition-colors cursor-pointer mr-1 ${
+                    isCreatorFav
+                      ? 'tap-bounce-pop bg-amber-500/20 text-amber-300 border-amber-400/40'
+                      : 'bg-white/[0.04] text-zinc-400 hover:text-amber-200 border-white/10'
+                  }`}
+                  title={isCreatorFav ? 'Starred creator (boosted in recommendations)' : 'Star creator to boost in recommendations'}
+                >
+                  <Star className={`w-2.5 h-2.5 ${isCreatorFav ? 'fill-amber-300 text-amber-300' : ''}`} />
+                  <span>{isCreatorFav ? 'Starred' : 'Follow'}</span>
+                </button>
+              )}
 
               {album.tags && album.tags.map((tag) => (
                 <Link
@@ -1590,6 +1661,22 @@ export default function AlbumDetailClient({
               setRestrictActionOverride(currentlyRestricted ? 'restore' : 'restrict');
               setShowRestrictModal(true);
             }}
+            upNextAlbum={
+              relatedAlbums[0]
+                ? {
+                    id: relatedAlbums[0].id,
+                    slug: relatedAlbums[0].slug,
+                    title: relatedAlbums[0].title,
+                    coverUrl:
+                      relatedAlbums[0].coverMedia?.posterPath ||
+                      (relatedAlbums[0].coverMedia?.mediaType === 'image'
+                        ? relatedAlbums[0].coverMedia.filePath
+                        : null),
+                    matchReason: relatedAlbums[0].matchReason,
+                    mediaCount: relatedAlbums[0].mediaCount,
+                  }
+                : null
+            }
           />
         )}
 
@@ -1842,18 +1929,75 @@ export default function AlbumDetailClient({
         </section>
 
         {/* Related Albums Stream */}
+        {creatorAlbums.length > 0 && (
+          <section className="pt-6 space-y-3 border-t border-zinc-800/80">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <User className="w-4 h-4 text-pink-400 shrink-0" />
+                <h2 className="text-sm sm:text-base font-black text-white tracking-wide uppercase truncate">
+                  More from @{album.author.username}
+                </h2>
+              </div>
+              <Link
+                href={`/users/${encodeURIComponent(album.author.username)}`}
+                className="text-xs font-semibold text-pink-300 hover:text-pink-200 shrink-0"
+              >
+                View Profile →
+              </Link>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+              {creatorAlbums.map((item) => (
+                <AlbumCard key={item.id} album={item} />
+              ))}
+            </div>
+          </section>
+        )}
+
         {relatedAlbums.length > 0 && (
           <section className="pt-6 space-y-4 border-t border-zinc-800/80">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-5 h-5 text-violet-500" />
-              <h2 className="text-lg font-black text-white tracking-wide uppercase">
-                Recommended For You
-              </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-violet-500" />
+                <h2 className="text-lg font-black text-white tracking-wide uppercase">
+                  Recommended For You
+                </h2>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {([
+                  { id: 'all', label: 'All' },
+                  { id: 'similar', label: 'Similar to this' },
+                  { id: 'likes', label: 'From your likes' },
+                  { id: 'trending', label: 'Trending now' },
+                ] as const).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => {
+                      setRecMode(chip.id);
+                      void fetchRelated(chip.id);
+                    }}
+                    className={`tap-bounce px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                      recMode === chip.id
+                        ? 'bg-violet-500/20 text-violet-200 border-violet-400/50'
+                        : 'bg-white/[0.04] text-zinc-400 hover:text-zinc-200 border-white/10'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
               {relatedAlbums.map((item) => (
-                <AlbumCard key={item.id} album={item} />
+                <div key={item.id} className="space-y-1">
+                  <AlbumCard album={item} />
+                  {item.matchReason && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-violet-500/12 border border-violet-500/25 text-[10px] font-semibold text-violet-300 truncate max-w-full">
+                      {item.matchReason}
+                    </span>
+                  )}
+                </div>
               ))}
             </div>
           </section>

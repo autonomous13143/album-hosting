@@ -43,6 +43,7 @@ export interface AlbumCardData {
     posterPath?: string | null;
     mediaType: 'image' | 'video';
   } | null;
+  previewThumbs?: string[];
   mediaCount?: number;
   isLiked?: boolean;
   isSaved?: boolean;
@@ -84,6 +85,7 @@ function formatAutoDeleteRemaining(autoDeleteAt: string | Date, nowMs: number): 
 export default function AlbumCard({ album, discreetMode = false }: AlbumCardProps) {
   const { alertDialog } = useAppDialog();
   const [isHovered, setIsHovered] = useState(false);
+  const [peekIndex, setPeekIndex] = useState(0);
   const [coverFailed, setCoverFailed] = useState(false);
   const [saved, setSaved] = useState(Boolean(album.isSaved));
   const [saving, setSaving] = useState(false);
@@ -94,6 +96,19 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
   useEffect(() => {
     queueMicrotask(() => setNowMs(Date.now()));
   }, []);
+
+  const previewThumbs = album.previewThumbs && album.previewThumbs.length >= 2 ? album.previewThumbs : [];
+
+  useEffect(() => {
+    if (!isHovered || previewThumbs.length < 2) {
+      queueMicrotask(() => setPeekIndex(0));
+      return;
+    }
+    const timer = setInterval(() => {
+      setPeekIndex((prev) => (prev + 1) % previewThumbs.length);
+    }, 950);
+    return () => clearInterval(timer);
+  }, [isHovered, previewThumbs.length]);
 
   const handleToggleSave = async (e: React.MouseEvent) => {
     e.preventDefault();
@@ -135,7 +150,9 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
   const isAnonymous = album.author.username === 'anonymous' || !album.author.username;
 
   const isVideoCover = album.coverMedia?.mediaType === 'video';
-  const coverUrl = album.coverMedia?.posterPath || (isVideoCover ? undefined : album.coverMedia?.filePath);
+  const baseCoverUrl = album.coverMedia?.posterPath || (isVideoCover ? undefined : album.coverMedia?.filePath);
+  const coverUrl =
+    isHovered && previewThumbs.length >= 2 ? previewThumbs[peekIndex % previewThumbs.length] || baseCoverUrl : baseCoverUrl;
   const hasVideo = album.hasVideo || isVideoCover;
   const albumHref = buildAlbumPath({ id: album.id, slug: album.slug });
 
@@ -211,6 +228,20 @@ export default function AlbumCard({ album, discreetMode = false }: AlbumCardProp
             <div className="w-9 h-9 rounded-full bg-black/55 backdrop-blur-sm border border-white/25 flex items-center justify-center text-white shadow-md group-hover:scale-105 transition-transform">
               <Play className="w-4 h-4 fill-white text-white ml-0.5" />
             </div>
+          </div>
+        )}
+
+        {/* Quick-Peek Dot Indicators (when album has 2+ image/poster previews) */}
+        {previewThumbs.length >= 2 && isHovered && (
+          <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md z-20 pointer-events-none">
+            {previewThumbs.map((_, idx) => (
+              <span
+                key={idx}
+                className={`h-1 rounded-full transition-all duration-200 ${
+                  idx === peekIndex % previewThumbs.length ? 'w-3.5 bg-violet-300' : 'w-1.5 bg-white/40'
+                }`}
+              />
+            ))}
           </div>
         )}
 

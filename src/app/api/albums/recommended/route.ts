@@ -17,31 +17,82 @@ function parseTagList(raw: string | null | undefined): string[] {
   return raw.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean);
 }
 
+const TITLE_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'new', 'hot', 'all', 'best',
+  'part', 'vol', 'set', 'pics', 'pic', 'vids', 'vid', 'video', 'videos', 'photos',
+  'photo', 'images', 'image', 'album', 'albums', 'collection', 'latest', 'full',
+]);
+
+function tokenizeTitle(title: string | null | undefined): Set<string> {
+  const out = new Set<string>();
+  if (!title) return out;
+  const words = title.toLowerCase().split(/[^a-z0-9]+/);
+  for (const w of words) {
+    if (w.length >= 3 && !TITLE_STOP_WORDS.has(w)) {
+      out.add(w);
+    }
+  }
+  return out;
+}
+
+function parseConnectedIds(raw: string | null | undefined): Set<string> {
+  const out = new Set<string>();
+  if (!raw) return out;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const id of parsed) {
+        if (typeof id === 'string' && id.trim()) out.add(id.trim());
+      }
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return out;
+}
+
 export async function GET(request: Request) {
   try {
     await ensureDbInitialized();
     const user = await getCurrentUser();
     const { searchParams } = new URL(request.url);
     const currentAlbumId = searchParams.get('albumId')?.trim() || null;
+    const mode = (searchParams.get('mode') || 'all').toLowerCase();
+    const favCreatorList = (searchParams.get('favCreators') || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 50)
+      .sort();
+    const favCreatorIds = new Set(favCreatorList);
     const clientInterests = (searchParams.get('interestTags') || '')
       .split(',')
       .map((t) => t.trim().toLowerCase())
       .filter(Boolean);
     const limit = Math.min(Math.max(1, parseInt(searchParams.get('limit') || '6', 10) || 6), 12);
-    const cacheKey = `recommended:${user ? user.userId : 'anon'}:${currentAlbumId || 'home'}:${clientInterests.join(',')}:${limit}`;
+    const cacheKey = `recommended:${user ? user.userId : 'anon'}:${currentAlbumId || 'home'}:${mode}:${favCreatorList.slice(0, 10).join(',')}:${clientInterests.join(',')}:${limit}`;
     const cachedRec = getCached<{ albums: unknown[] }>(cacheKey);
     if (cachedRec) {
       return NextResponse.json(cachedRec);
     }
     const now = new Date();
 
-    // 1. Gather current album's tags/author + user's liked/saved history tags
+    // 1. Gather current album's tags/author/title/type/connections + user's liked/saved history tags
     let currentTags: string[] = [];
     let currentAuthorId: string | null = null;
+    let currentType: string | null = null;
+    let currentTitleTokens = new Set<string>();
+    let currentConnectedIds = new Set<string>();
     if (currentAlbumId) {
       const cur = (
         await db
-          .select({ tags: albums.tags, userId: albums.userId })
+          .select({
+            tags: albums.tags,
+            userId: albums.userId,
+            title: albums.title,
+            type: albums.type,
+            connectedAlbumIds: albums.connectedAlbumIds,
+          })
           .from(albums)
           .where(and(eq(albums.id, currentAlbumId), isNull(albums.deletedAt)))
           .limit(1)
@@ -49,6 +100,9 @@ export async function GET(request: Request) {
       if (cur) {
         currentTags = parseTagList(cur.tags);
         currentAuthorId = cur.userId;
+        currentType = cur.type;
+        currentTitleTokens = tokenizeTitle(cur.title);
+        currentConnectedIds = parseConnectedIds(cur.connectedAlbumIds);
       }
     }
 
@@ -113,21 +167,104 @@ export async function GET(request: Request) {
       .limit(80);
 
     const currentTagSet = new Set(currentTags);
+    const nowMs = now.getTime();
 
     const scored = candidates.map((a) => {
       const aTags = parseTagList(a.tags);
       let score = 0;
+      let matchReason: string | null = null;
+
+      if (currentConnectedIds.has(a.id)) {
+        score += 12;
+        matchReason = 'Connected';
+      }
+
+      let firstSharedTag: string | null = null;
       for (const tag of aTags) {
-        if (currentTagSet.has(tag)) score += 6;
+        if (currentTagSet.has(tag)) {
+          score += 6;
+          if (!firstSharedTag) firstSharedTag = tag;
+        }
         if (userHistoryTags.has(tag)) score += 4;
       }
-      if (currentAuthorId && a.author.id === currentAuthorId) score += 1.5;
-      score += Math.log10((a.viewCount || 0) + 1) + (a.likeCount || 0) * 0.4;
-      return { album: a, parsedTags: aTags, score };
+      if (!matchReason && firstSharedTag) {
+        matchReason = `#${firstSharedTag}`;
+      }
+
+      if (currentTitleTokens.size > 0) {
+        const aTokens = tokenizeTitle(a.title);
+        let titleOverlap = 0;
+        for (const tok of aTokens) {
+          if (currentTitleTokens.has(tok)) titleOverlap++;
+        }
+        if (titleOverlap > 0) {
+          score += Math.min(9, titleOverlap * 3);
+          if (!matchReason) matchReason = 'Similar topic';
+        }
+      }
+
+      if (currentType) {
+        if (a.type === currentType) score += 2;
+        else if (a.type === 'combined' || currentType === 'combined') score += 0.75;
+      }
+
+      if (favCreatorIds.has(a.author.id)) {
+        score += 5;
+        if (!matchReason) matchReason = 'Favorite creator';
+      }
+
+      if (currentAuthorId && a.author.id === currentAuthorId) {
+        score += 1.5;
+        if (!matchReason) matchReason = 'Same creator';
+      }
+
+      // Mild freshness boost for recent albums (< 14 days old)
+      const ageDays = Math.max(0, (nowMs - new Date(a.createdAt).getTime()) / 86_400_000);
+      if (ageDays < 14) {
+        score += (14 - ageDays) * 0.12;
+      }
+
+      const popularityScore = Math.log10((a.viewCount || 0) + 1) + (a.likeCount || 0) * 0.4;
+      if (mode === 'trending') {
+        score = popularityScore * 2.5 + (ageDays < 14 ? (14 - ageDays) * 0.4 : 0);
+        matchReason = 'Trending';
+      } else if (mode === 'likes') {
+        let likeTagHits = 0;
+        for (const tag of aTags) {
+          if (userHistoryTags.has(tag)) likeTagHits++;
+        }
+        score = likeTagHits * 8 + (favCreatorIds.has(a.author.id) ? 6 : 0) + popularityScore * 0.35;
+        if (likeTagHits > 0) matchReason = 'From your likes';
+      } else if (mode === 'similar') {
+        score += popularityScore * 0.25;
+      } else {
+        score += popularityScore;
+      }
+      return { album: a, parsedTags: aTags, score, matchReason };
     });
 
     scored.sort((a, b) => b.score - a.score);
-    const chosen = scored.slice(0, limit);
+
+    // Diversity pass: avoid one prolific author dominating all recommendation slots
+    const chosen: typeof scored = [];
+    const authorPickedCount = new Map<string, number>();
+    const overflow: typeof scored = [];
+    for (const item of scored) {
+      if (chosen.length >= limit) break;
+      const authorId = item.album.author.id;
+      const used = authorPickedCount.get(authorId) || 0;
+      if (used < 2) {
+        chosen.push(item);
+        authorPickedCount.set(authorId, used + 1);
+      } else {
+        overflow.push(item);
+      }
+    }
+    for (const item of overflow) {
+      if (chosen.length >= limit) break;
+      chosen.push(item);
+    }
+
     const chosenIds = chosen.map((c) => c.album.id);
 
     // 3. Hydrate coverMedia, likes, saves, counts
@@ -192,9 +329,29 @@ export async function GET(request: Request) {
       }
     }
 
-    const result = chosen.map(({ album: a, parsedTags }) => {
-      const albumPostIds = new Set(dbItems.filter((i) => i.albumId === a.id).map((i) => i.postId));
-      const allAssets = mediaRows.filter((m) => m.postId && albumPostIds.has(m.postId));
+    // Group items and media once in O(I + M) instead of nested O(A*I + A*M) scans
+    const postIdsByAlbumId = new Map<string, string[]>();
+    for (const item of dbItems) {
+      const list = postIdsByAlbumId.get(item.albumId);
+      if (list) list.push(item.postId);
+      else postIdsByAlbumId.set(item.albumId, [item.postId]);
+    }
+
+    const mediaByPostId = new Map<string, typeof mediaRows>();
+    for (const m of mediaRows) {
+      if (!m.postId) continue;
+      const list = mediaByPostId.get(m.postId);
+      if (list) list.push(m);
+      else mediaByPostId.set(m.postId, [m]);
+    }
+
+    const result = chosen.map(({ album: a, parsedTags, matchReason }) => {
+      const albumPostIds = postIdsByAlbumId.get(a.id) || [];
+      const allAssets: typeof mediaRows = [];
+      for (const postId of albumPostIds) {
+        const rows = mediaByPostId.get(postId);
+        if (rows) allAssets.push(...rows);
+      }
       const preferred = a.coverMediaId ? allAssets.find((m) => m.id === a.coverMediaId) : null;
       const visualFallback = allAssets.find((m) => Boolean(m.posterPath) || m.mediaType === 'image');
       const coverMedia = preferred || visualFallback || allAssets[0] || null;
@@ -202,6 +359,7 @@ export async function GET(request: Request) {
         ...a,
         coverMediaId: undefined,
         tags: parsedTags,
+        matchReason: matchReason || undefined,
         coverMedia,
         mediaCount: allAssets.length,
         isLiked: likedSet.has(a.id),

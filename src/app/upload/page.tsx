@@ -764,7 +764,7 @@ export default function UploadPage() {
   ): Promise<{ status: number; data: Record<string, unknown> }> => {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.timeout = 60_000;
+      xhr.timeout = 30_000;
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable) onProgress(e.loaded, e.total);
       };
@@ -1003,12 +1003,17 @@ export default function UploadPage() {
 
           if (chunkRes.status >= 200 && chunkRes.status < 300) {
             chunkDone = true;
+            if (attempt > 0) {
+              setUploadProgressText(`Resumed "${localFile.name}" (chunk ${chunkIdx + 1}/${totalChunks})`);
+            }
             break;
           }
 
           if (chunkRes.status === 429 || chunkRes.status === 502 || chunkRes.status === 503 || chunkRes.status === 504) {
-            const delay = Math.min(15_000, 800 * Math.pow(1.6, attempt));
-            setUploadProgressText(`Retrying chunk ${chunkIdx + 1}/${totalChunks} for "${localFile.name}"...`);
+            const delay = Math.min(5_000, 600 * Math.pow(1.5, attempt));
+            setUploadProgressText(
+              `Retrying chunk ${chunkIdx + 1}/${totalChunks} for "${localFile.name}" (HTTP ${chunkRes.status}, ${attempt + 1}/${MAX_CHUNK_RETRIES})...`
+            );
             await new Promise((r) => setTimeout(r, delay));
             continue;
           }
@@ -1023,8 +1028,11 @@ export default function UploadPage() {
             throw err;
           }
           lastChunkErr = err instanceof Error ? err : new Error('Network connection lost.');
-          const delay = Math.min(15_000, 800 * Math.pow(1.6, attempt));
-          setUploadProgressText(`Reconnecting chunk ${chunkIdx + 1}/${totalChunks} for "${localFile.name}"...`);
+          const reason = lastChunkErr.message.includes('timed out') ? 'timeout' : 'network drop';
+          const delay = Math.min(5_000, 600 * Math.pow(1.5, attempt));
+          setUploadProgressText(
+            `Reconnecting chunk ${chunkIdx + 1}/${totalChunks} for "${localFile.name}" (${reason}, ${attempt + 1}/${MAX_CHUNK_RETRIES})...`
+          );
           await new Promise((r) => setTimeout(r, delay));
         }
       }
@@ -1195,14 +1203,36 @@ export default function UploadPage() {
     try {
       const assetIds: string[] = new Array(currentQueue.length);
       let completedCount = 0;
-      let nextIndex = 0;
-      const concurrency = Math.min(3, currentQueue.length);
+      const claimed = new Set<number>();
+      let workerFailed = false;
+      let activeVideos = 0;
+      // Limit images to 3 concurrent files, and videos to 1 at a time so FFmpeg finalize/chunks never starve the server.
+      const hasVideos = currentQueue.some((item) => item.mediaType === 'video' && item.sourceType === 'upload');
+      const concurrency = hasVideos ? Math.min(2, currentQueue.length) : Math.min(3, currentQueue.length);
 
-      // Step 1: Bounded parallel resilient upload (3 concurrent files, sequential chunks per file)
+      const takeNextIndex = (): number | null => {
+        if (workerFailed) return null;
+        for (let scan = 0; scan < currentQueue.length; scan++) {
+          if (claimed.has(scan)) continue;
+          const candidate = queueRef.current[scan] || currentQueue[scan];
+          if (candidate.mediaType === 'video' && candidate.sourceType === 'upload' && activeVideos >= 1) {
+            continue;
+          }
+          claimed.add(scan);
+          return scan;
+        }
+        return null;
+      };
+
+      // Step 1: Bounded parallel resilient upload with clean stop-on-error and max 1 active video
       const runWorker = async () => {
-        while (true) {
-          const i = nextIndex++;
-          if (i >= currentQueue.length) return;
+        while (!workerFailed) {
+          const i = takeNextIndex();
+          if (i === null) {
+            if (claimed.size >= currentQueue.length || activeVideos === 0) return;
+            await new Promise((r) => setTimeout(r, 250));
+            continue;
+          }
 
           const latestItem = queueRef.current[i] || currentQueue[i];
           if (latestItem.status === 'completed' && latestItem.assetId) {
@@ -1212,20 +1242,29 @@ export default function UploadPage() {
             continue;
           }
 
+          const isLocalVideo = latestItem.mediaType === 'video' && latestItem.sourceType === 'upload';
+          if (isLocalVideo) activeVideos += 1;
+
           setQueue((prev) =>
             prev.map((q) => (q.id === latestItem.id ? { ...q, status: 'uploading', errorMessage: undefined } : q))
           );
 
           setUploadProgressText(`Uploading ${completedCount + 1} of ${currentQueue.length}: ${latestItem.displayName}`);
 
-          const assetId =
-            latestItem.sourceType === 'upload'
-              ? await uploadSingleFile(latestItem, title.trim(), i + 1)
-              : await uploadExternalItem(latestItem);
-          assetIds[i] = assetId;
-          completedCount += 1;
-
-          setOverallProgress(Math.round((completedCount / currentQueue.length) * 85));
+          try {
+            const assetId =
+              latestItem.sourceType === 'upload'
+                ? await uploadSingleFile(latestItem, title.trim(), i + 1)
+                : await uploadExternalItem(latestItem);
+            assetIds[i] = assetId;
+            completedCount += 1;
+            setOverallProgress(Math.round((completedCount / currentQueue.length) * 85));
+          } catch (err) {
+            workerFailed = true;
+            throw err;
+          } finally {
+            if (isLocalVideo) activeVideos = Math.max(0, activeVideos - 1);
+          }
         }
       };
 

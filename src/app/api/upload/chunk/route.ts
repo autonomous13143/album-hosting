@@ -11,6 +11,9 @@ import {
   verifyUploadToken,
 } from '@/lib/storage';
 
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
 export async function PUT(request: Request) {
   try {
     const rateCheck = await checkRateLimitAsync(request, 'upload_chunk');
@@ -94,18 +97,9 @@ export async function PUT(request: Request) {
     const now = new Date();
     await fs.promises.utimes(metaPath, now, now).catch(() => {});
 
-    const dirEntries = await fs.promises.readdir(sessionDir).catch(() => []);
-    let uploadedCount = 0;
-    for (const name of dirEntries) {
-      if (/^\d+\.part$/.test(name)) {
-        uploadedCount++;
-      }
-    }
-
     return NextResponse.json({
       ok: true,
       chunkIndex,
-      uploadedCount,
     });
   } catch (error) {
     console.error('Chunk upload error:', error);

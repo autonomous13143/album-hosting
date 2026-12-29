@@ -211,17 +211,28 @@ export async function checkExternalUrlBlocked(rawUrl: string): Promise<Fingerpri
 /**
  * Layer 2 Check: Perceptual hash (dHash) comparison against active non-expired fingerprints.
  */
-export async function checkPerceptualHashBlocked(
-  candidateHashSpec: string | null,
-  mediaType: 'image' | 'video'
-): Promise<FingerprintMatch> {
-  if (!candidateHashSpec) return { matched: false, confidence: 'none' };
-  await ensureDbInitialized();
-  const now = new Date();
+interface CachedPerceptualRow {
+  id: string;
+  category: BlockCategory;
+  reason: string | null;
+  hashes: string[];
+}
 
-  const candidateHashes = candidateHashSpec.split('|').filter((h) => h.length === 16);
-  if (candidateHashes.length === 0) return { matched: false, confidence: 'none' };
+const PERCEPTUAL_CACHE_TTL_MS = 60_000;
+const perceptualHashCache = new Map<'image' | 'video', { expiresAt: number; rows: CachedPerceptualRow[] }>();
 
+export function invalidatePerceptualHashCache() {
+  perceptualHashCache.clear();
+}
+
+async function getCachedPerceptualRows(mediaType: 'image' | 'video'): Promise<CachedPerceptualRow[]> {
+  const nowMs = Date.now();
+  const cached = perceptualHashCache.get(mediaType);
+  if (cached && cached.expiresAt > nowMs) {
+    return cached.rows;
+  }
+
+  const now = new Date(nowMs);
   const stored = await db
     .select({
       id: blockedMediaFingerprints.id,
@@ -239,13 +250,43 @@ export async function checkPerceptualHashBlocked(
     )
     .limit(5000);
 
+  const rows: CachedPerceptualRow[] = [];
+  for (const row of stored) {
+    if (!row.perceptualHash) continue;
+    const hashes = row.perceptualHash.split('|').filter((h) => h.length === 16);
+    if (hashes.length === 0) continue;
+    rows.push({
+      id: row.id,
+      category: row.category as BlockCategory,
+      reason: row.reason,
+      hashes,
+    });
+  }
+
+  perceptualHashCache.set(mediaType, {
+    expiresAt: nowMs + PERCEPTUAL_CACHE_TTL_MS,
+    rows,
+  });
+  return rows;
+}
+
+export async function checkPerceptualHashBlocked(
+  candidateHashSpec: string | null,
+  mediaType: 'image' | 'video'
+): Promise<FingerprintMatch> {
+  if (!candidateHashSpec) return { matched: false, confidence: 'none' };
+  await ensureDbInitialized();
+
+  const candidateHashes = candidateHashSpec.split('|').filter((h) => h.length === 16);
+  if (candidateHashes.length === 0) return { matched: false, confidence: 'none' };
+
+  const stored = await getCachedPerceptualRows(mediaType);
+
   let bestMatch: FingerprintMatch = { matched: false, confidence: 'none', distance: 64 };
 
   for (const row of stored) {
-    if (!row.perceptualHash) continue;
-    const storedHashes = row.perceptualHash.split('|').filter((h) => h.length === 16);
     for (const ch of candidateHashes) {
-      for (const sh of storedHashes) {
+      for (const sh of row.hashes) {
         const dist = hammingDistanceHex64(ch, sh);
         if (dist <= 5) {
           return {
@@ -253,7 +294,7 @@ export async function checkPerceptualHashBlocked(
             confidence: 'high',
             distance: dist,
             fingerprintId: row.id,
-            category: row.category as BlockCategory,
+            category: row.category,
             reason: row.reason,
           };
         }
@@ -263,7 +304,7 @@ export async function checkPerceptualHashBlocked(
             confidence: 'borderline',
             distance: dist,
             fingerprintId: row.id,
-            category: row.category as BlockCategory,
+            category: row.category,
             reason: row.reason,
           };
         }
@@ -419,6 +460,7 @@ export async function registerBlockedFingerprint(input: {
       // Non-fatal in read-only or ephemeral environments
     }
 
+    invalidatePerceptualHashCache();
     return id;
   });
 }
@@ -429,6 +471,7 @@ export async function deactivateFingerprintById(id: string): Promise<void> {
     .update(blockedMediaFingerprints)
     .set({ isActive: 0 })
     .where(eq(blockedMediaFingerprints.id, id));
+  invalidatePerceptualHashCache();
   await fs.promises.unlink(path.join(DMCA_HASH_DIR, `${path.basename(id)}.json`)).catch(() => {});
 }
 
@@ -444,6 +487,7 @@ export async function deactivateDmcaTicketFingerprints(ticketId: string): Promis
     .set({ isActive: 0 })
     .where(eq(blockedMediaFingerprints.sourceTicketId, ticketId));
 
+  invalidatePerceptualHashCache();
   for (const r of rows) {
     await fs.promises.unlink(path.join(DMCA_HASH_DIR, `${path.basename(r.id)}.json`)).catch(() => {});
   }
@@ -464,6 +508,7 @@ export async function purgeExpiredFingerprints(): Promise<number> {
     await db
       .delete(blockedMediaFingerprints)
       .where(or(lt(blockedMediaFingerprints.expiresAt, now), eq(blockedMediaFingerprints.isActive, 0)));
+    invalidatePerceptualHashCache();
     for (const row of expired) {
       await fs.promises.unlink(path.join(DMCA_HASH_DIR, `${path.basename(row.id)}.json`)).catch(() => {});
     }
@@ -496,10 +541,10 @@ export async function recordUploadStrike(input: {
 
 export function buildBlockedWarningMessage(category?: BlockCategory): string {
   if (category === 'non_consensual') {
-    return 'Upload blocked (90-day takedown hold): This media matches content removed under our Non-Consensual Content policy.';
+    return 'Upload blocked: This media matches content permanently removed under our Non-Consensual Content policy.';
   }
   if (category === 'csam_illegal') {
-    return 'Upload blocked (90-day takedown hold): This media matches prohibited content removed from the platform.';
+    return 'Upload blocked: This media matches prohibited content permanently removed from the platform.';
   }
   if (category === 'dmca') {
     return 'Upload blocked (90-day takedown hold): This media matches content removed under a DMCA copyright notice.';
